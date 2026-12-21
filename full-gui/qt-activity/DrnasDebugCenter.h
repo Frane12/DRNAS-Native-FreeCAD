@@ -384,7 +384,7 @@ public:
         fullscreen_ = new QCheckBox(QStringLiteral("Fullscreen (native device resolution)"));
         fullscreen_->setChecked(host_->isFullScreen());
         layout->addWidget(fullscreen_);
-        addControlLabel(QStringLiteral("2. ANDROID BARS - hide status / navigation bars")); 
+        addControlLabel(QStringLiteral("2. ANDROID BARS - hide status / navigation bars"));
         immersive_ = new QCheckBox(QStringLiteral(
             "Hide Android status/navigation bars (immersive)"));
         immersive_->setChecked(false);

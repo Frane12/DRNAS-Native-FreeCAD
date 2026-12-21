@@ -125,4 +125,3 @@ explicit/manual: a failed native `dlopen` must not prevent access to DBG.
    and export the log. For native SIGSEGV/SIGABRT backtraces, also collect
    Android `adb logcat -b crash -d`; Qt's in-process logs cannot capture
    tombstones after an abrupt native abort.
-
