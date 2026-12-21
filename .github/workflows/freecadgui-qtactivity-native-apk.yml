@@ -1,9 +1,34 @@
 name: DRNAS FreeCADGui QtActivity APK Integration
+# Repackage the already-compiled native FreeCAD artifact when Android-only
+# integration changes. No full FreeCAD C++ rebuild is triggered on these paths.
+# The main-branch workflow_run controller still dispatches packaging after a
+# genuinely new successful native GUI build.
 on:
+  push:
+    branches: [feature/full-freecad-android, diagnostics/partdesign-shiboken-20261026]
+    paths:
+      - '.github/workflows/freecadgui-qtactivity-native-apk.yml'
+      - 'full-gui/integrated-apk/**'
+      - 'full-gui/qt-activity/**'
+  # The diagnostic PR inherits trusted feature-branch Qt/OCCT/Python caches.
+  pull_request:
+    branches: [feature/full-freecad-android]
+    paths:
+      - '.github/workflows/freecadgui-qtactivity-native-apk.yml'
+      - 'full-gui/integrated-apk/**'
+      - 'full-gui/qt-activity/**'
   workflow_dispatch:
     inputs:
       upstream_run_id:
         description: 'Successful upstream FreeCADGui run ID (empty = latest success)'
+        type: string
+        required: false
+      numpy_run_id:
+        description: 'Successful NumPy Android ARM64 wheel workflow run ID'
+        type: string
+        required: false
+      bindings_run_id:
+        description: 'Successful sequential ARM64 bindings run (empty = latest success)'
         type: string
         required: false
 
@@ -18,42 +43,155 @@ concurrency:
 env:
   QT_VERSION: '6.8.3'
   NDK_VERSION: '27.2.12479018'
-  ANDROID_API: '26'
+  ANDROID_API: '28'
 
 jobs:
   package-real-gui:
     # Always dispatched on feature/full-freecad-android: feature caches for
     # Qt6, ICU, OCCT and Python cannot be read from default branch jobs.
-    if: github.ref == 'refs/heads/feature/full-freecad-android'
+    # Diagnostic branch packages only AFTER the successful native build dispatch.
+    # Its push has no native ARM64 artifact yet; avoid a misleading early failure.
+    if: (github.event_name == 'pull_request' && github.head_ref == 'diagnostics/partdesign-shiboken-20261026' && github.base_ref == 'feature/full-freecad-android') || (github.ref == 'refs/heads/feature/full-freecad-android' && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[native-probe]'))) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/diagnostics/partdesign-shiboken-20261026')
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
+      - name: Preflight successful ARM64 binding build provenance
+        id: bindings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_BINDINGS_RUN: ${{ inputs.bindings_run_id }}
+        run: |
+          set -euo pipefail
+          run="${INPUT_BINDINGS_RUN:-39941334444}"
+          if [[ -z "$run" ]]; then
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=feature/arm64-python-bindings-gates&status=success&per_page=50" --jq '[.workflow_runs[] | select(.path == ".github/workflows/android-bindings-sequential-pipeline.yml")][0].id')"
+          fi
+          [[ "$run" =~ ^[0-9]+$ ]] || { echo "::error::No successful ARM64 bindings run available"; exit 1; }
+          for attempt in {1..12}; do
+            info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")"
+            [[ "$(jq -r '.status' <<< "$info")" == completed ]] && break
+            sleep 5
+          done
+          test "$(jq -r '.conclusion' <<< "$info")" = success
+          test "$(jq -r '.head_branch' <<< "$info")" = feature/arm64-python-bindings-gates
+          test "$(jq -r '.head_repository.full_name' <<< "$info")" = "$GITHUB_REPOSITORY"
+          test "$(jq -r '.path' <<< "$info")" = .github/workflows/android-bindings-sequential-pipeline.yml
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.name == "android-python-bindings-arm64" and .expired == false) | .id' | grep -E '^[0-9]+$'
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - name: Select successful native GUI artifact and immutable source commit
         id: upstream
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_RUN_ID: ${{ inputs.upstream_run_id }}
+          TARGET_BRANCH: ${{ github.head_ref || github.ref_name }}
+          DIAG_PR_COMMIT: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          if [[ -n "$INPUT_RUN_ID" ]]; then
+          reuse_native=0
+          native_branch="$TARGET_BRANCH"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Packaging-only changes can reuse a successful native compile when
+            # GitHub confirms that none of its native build inputs changed.
+            latest="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=${TARGET_BRANCH}&status=success&per_page=60" --jq '[.workflow_runs[] | select(.name == "DRNAS REAL upstream FreeCADGui Full ARM64 Build" and .event == "pull_request")][0].id // empty')"
+            run_id=""
+            if [[ "$latest" =~ ^[0-9]+$ ]]; then
+              native_sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$latest" --jq .head_sha)"
+              comparison="$(gh api "repos/$GITHUB_REPOSITORY/compare/$native_sha...$DIAG_PR_COMMIT")"
+              if jq -e '(.status == "ahead" or .status == "identical") and
+                  (.total_commits <= 250) and ((.files | length) < 300)' <<< "$comparison" >/dev/null; then
+                # Allowlist the complete diff: resources, Qt integration, tests,
+                # and this packaging workflow; everything else requires compile.
+                if jq -e '[.files[] | (.filename, (.previous_filename // "")) |
+                    select(length > 0) |
+                    select((startswith("full-gui/integrated-apk/") or
+                            startswith("full-gui/qt-activity/") or
+                            startswith("tests/") or
+                            . == ".github/workflows/freecadgui-qtactivity-native-apk.yml") | not)] | length == 0' <<< "$comparison" >/dev/null; then
+                  run_id="$latest"
+                  reuse_native=1
+                  echo "Verified packaging-only diff: reuse native $latest at $native_sha"
+                fi
+              fi
+            fi
+            # Native changes still require a successful exact-source compile.
+            # Wait for the corresponding upstream build of this exact PR commit.
+            for attempt_no in $(seq 1 150); do
+              [[ "$run_id" =~ ^[0-9]+$ ]] && break
+              native_list="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=${TARGET_BRANCH}&per_page=100")"
+              native_row="$(jq -c --arg sha "$DIAG_PR_COMMIT" '
+                [.workflow_runs[]
+                 | select(.name == "DRNAS REAL upstream FreeCADGui Full ARM64 Build"
+                          and .event == "pull_request"
+                          and .head_sha == $sha)]
+                | sort_by(.id) | last // null' <<< "$native_list")"
+              native_status="$(jq -r '.conclusion // .status // "pending"' <<< "$native_row")"
+              native_id="$(jq -r '.id // empty' <<< "$native_row")"
+              if [[ "$native_status" == success && "$native_id" =~ ^[0-9]+$ ]]; then
+                run_id="$native_id"
+                echo "Matching FreeCAD native build $run_id for $DIAG_PR_COMMIT is ready"
+                break
+              fi
+              if [[ "$native_status" == failure || "$native_status" == cancelled ]]; then
+                echo "::error::Matching FreeCAD native build ended $native_status"
+                exit 1
+              fi
+              echo "Native build not yet successful for $DIAG_PR_COMMIT, attempt $attempt_no: $native_status"
+              sleep 20
+            done
+            [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "::error::Matching native FreeCAD build not ready"; exit 1; }
+          elif [[ -n "$INPUT_RUN_ID" ]]; then
             run_id="$INPUT_RUN_ID"
+          elif [[ "$TARGET_BRANCH" == feature/full-freecad-android ]]; then
+            baseline_run=40309325619
+            baseline_sha=ee342e9b976b31e4b9601aac67554b8cbe8928b4
+            comparison="$(gh api "repos/$GITHUB_REPOSITORY/compare/$baseline_sha...$GITHUB_SHA")"
+            if jq -e '(.status == "ahead" or .status == "identical") and
+                (.total_commits <= 250) and ((.files | length) < 300) and
+                ([.files[] | (.filename, (.previous_filename // "")) | select(length > 0) |
+                  select((startswith("full-gui/integrated-apk/") or
+                          startswith("full-gui/qt-activity/") or startswith("tests/") or
+                          . == "AGENTS.md" or . == "README.md" or . == "WORKING_BASELINE.md" or
+                          . == ".github/workflows/freecadgui-qtactivity-native-apk.yml" or
+                          . == ".github/workflows/drnas-r264-async-file-open.yml") | not)] | length == 0)' <<< "$comparison" >/dev/null; then
+              run_id="$baseline_run"
+              native_branch=diagnostics/partdesign-shiboken-20261026
+              echo "Verified unchanged native build inputs: reuse phone-confirmed APK 316 native run $run_id"
+            else
+              run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=${TARGET_BRANCH}&status=success&per_page=60" --jq '[.workflow_runs[] | select(.name == "DRNAS REAL upstream FreeCADGui Full ARM64 Build")][0].id // empty')"
+            fi
           else
-            run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/upstream-freecadgui-full-android.yml/runs?branch=feature/full-freecad-android&status=success&per_page=1" --jq '.workflow_runs[0].id')"
+            # Always package the most recent verified native compile. The old
+            # fixed run predates Android SAF and silently rejected new fixes.
+            run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=${TARGET_BRANCH}&status=success&per_page=60" --jq '[.workflow_runs[] | select(.name == "DRNAS REAL upstream FreeCADGui Full ARM64 Build")][0].id // empty')"
           fi
           [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "::error::Invalid upstream run"; exit 1; }
           info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")"
           test "$(jq -r '.conclusion' <<<"$info")" = success
           test "$(jq -r '.name' <<<"$info")" = 'DRNAS REAL upstream FreeCADGui Full ARM64 Build'
-          test "$(jq -r '.head_branch' <<<"$info")" = feature/full-freecad-android
+          test "$(jq -r '.head_branch' <<<"$info")" = "$native_branch"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$(jq -r '.event' <<<"$info")" = pull_request
+          fi
           test "$(jq -r '.head_repository.full_name' <<<"$info")" = "$GITHUB_REPOSITORY"
+          if [[ "$native_branch" != "$TARGET_BRANCH" ]]; then
+            test "$(jq -r '.head_sha' <<<"$info")" = "$baseline_sha"
+          fi
           commit="$(jq -r '.head_sha' <<<"$info")"
           attempt="$(jq -r '.run_attempt' <<<"$info")"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
           # Package the latest integration glue on our trusted feature branch.
           # Native binary provenance remains pinned to the successful source SHA.
-          package_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/feature/full-freecad-android" --jq '.commit.sha')"
+          package_sha="${DIAG_PR_COMMIT:-$GITHUB_SHA}"
           [[ "$package_sha" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$reuse_native" != 1 ]]; then
+            # A native input change requires identical native/APK source.
+            test "$commit" = "$package_sha" || {
+              echo "::error::Mismatched FreeCAD source commit and APK packaging commit"
+              exit 1
+            }
+            echo "PASS: native and APK use identical PR source commit"
+          fi
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
           echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
@@ -66,6 +204,9 @@ jobs:
           ref: ${{ steps.upstream.outputs.package_sha }}
           persist-credentials: false
 
+      - name: Regression-test Measure InitGui boot guard
+        run: python3 -m unittest discover -s tests -p 'test_measure_initgui_guard.py' -v
+
       - name: Download real GUI, App, Base, Coin3D, GL4ES artifact
         uses: actions/download-artifact@v4
         with:
@@ -73,6 +214,53 @@ jobs:
           github-token: ${{ github.token }}
           name: DRNAS-Actual-Upstream-FreeCADGui-ARM64-${{ steps.upstream.outputs.run_id }}-${{ steps.upstream.outputs.attempt }}
           path: out/upstream-freecad-gui
+
+      - name: Checkout original material and icon resources matching the native FreeCAD revision
+        uses: actions/checkout@v4
+        with:
+          repository: FreeCAD/FreeCAD
+          ref: d4ffc7f725973e073907746e88d320d3e438fd34
+          path: .deps/freecad-runtime-resources
+          persist-credentials: false
+          sparse-checkout: |
+            src/Mod/Material
+            src/Mod/Part/Gui/Resources
+            src/Mod/Sketcher/Gui/Resources
+            src/Mod/PartDesign/Gui/Resources
+            src/Mod/Measure
+            src/Mod/BIM
+            src/Mod/Draft
+            src/Mod/Help
+            src/Mod/Show
+            src/Mod/Tux
+            src/3rdParty/lazy_loader
+
+      - name: Stage and verify default material libraries before APK packaging
+        run: |
+          python3 full-gui/integrated-apk/stage-material-resources.py \
+            .deps/freecad-runtime-resources out/upstream-freecad-gui/resources
+
+      - name: Require complete original FreeCAD GUI/workbench/overlay resources
+        run: |
+          set -euo pipefail
+          root=out/upstream-freecad-gui/resources
+          if [[ ! -d "$root" ]]; then
+            echo "::error::Upstream native GUI artifact lacks resources/. Select a successful full GUI run that includes 'Stage real native FreeCAD Part, Sketcher, PartDesign workbench UI and icons'."
+            exit 1
+          fi
+          for module in Part Sketcher PartDesign Measure; do
+            test -s "$root/Mod/$module/InitGui.py" || {
+              echo "::error::Original $module/InitGui.py missing in upstream artifact"
+              exit 1
+            }
+          done
+          for icon in taskshow taskshow_lightgray editshow editshow_lightgray edithide edithide_lightgray float overlay close mode transparent autohide autohide_lightgray; do
+            test -s "$root/data/Gui/Stylesheets/overlay/icons/$icon.svg" || {
+              echo "::error::Missing upstream original overlay icon: $icon.svg"
+              exit 1
+            }
+          done
+          echo 'PASS: Genuine FreeCAD GUI workbenches and all on-device qss:overlay SVG icons are present.'
 
       - uses: actions/setup-java@v4
         with:
@@ -83,10 +271,21 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build patchelf binutils unzip file
+          sudo apt-get install -y --no-install-recommends cmake ninja-build patchelf binutils unzip file qt6-base-dev libegl1-mesa-dev libgles2-mesa-dev
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             'platforms;android-35' 'build-tools;35.0.0' "ndk;$NDK_VERSION"
           mkdir -p out/integrated-freecad-qtapk
+
+      - name: Test GUI resize and real GL4ES state isolation before packaging
+        run: bash full-gui/qt-activity/tests/check-render-isolation.sh
+
+      - name: Test FCStd destination transfer and failure handling
+        run: |
+          mkdir -p .build/save-transfer-tests
+          javac -d .build/save-transfer-tests \
+            full-gui/qt-activity/android/src/org/drnas/freecad/bootstrap/FcstdTransfer.java \
+            full-gui/qt-activity/tests/FcstdTransferTest.java
+          java -cp .build/save-transfer-tests org.drnas.freecad.bootstrap.FcstdTransferTest
 
       - name: Restore Qt GUI 6.8.3 native SDK
         id: qt
@@ -105,7 +304,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: out/occt-android
-          key: occt-install-android-arm64-V7_9_3-ndk27.2-api26-v1-${{ hashFiles('scripts/build-occt-android.sh', 'scripts/verify-android-elf.sh') }}
+          key: occt-fullcad-android-arm64-V7_9_3-ndk27.2-api26-v1-${{ hashFiles('scripts/build-occt-android.sh', 'scripts/verify-android-elf.sh') }}
       - name: Restore native Boost
         id: boost
         uses: actions/cache/restore@v4
@@ -149,13 +348,134 @@ jobs:
           test -f out/full-gui/host-icu73/lib/libicui18n.so.73
           test -f out/upstream-freecad-gui/native/libFreeCADGui.so
           test -f out/upstream-freecad-gui/native/libCoin.so
+          # No silently repacking a pre-fix upstream library.
+          test -f full-gui/qt-activity/android/src/org/drnas/freecad/bootstrap/AndroidDocumentBridge.java
+          # Do not publish an APK with stale FreeCADApp/document restore objects.
+          grep -aFq 'FCSTD_PRIVATE 11 set FileName' out/upstream-freecad-gui/native/libFreeCADApp.so || {
+            echo "::error::FreeCADApp library lacks FCStd filename checkpoint"; exit 1;
+          }
+          grep -aFq 'FCSTD_RESTORE 25 document objects' out/upstream-freecad-gui/native/libFreeCADApp.so || {
+            echo "::error::FreeCADApp library lacks FCStd restore checkpoint"; exit 1;
+          }
+          grep -aFq 'FCSTD_ZIP 30 first getNextEntry' out/upstream-freecad-gui/native/libFreeCADBase.so || {
+            echo "::error::FreeCADBase library lacks ZIP embedded-entry diagnostic checkpoints"; exit 1;
+          }
+          if ! grep -aFq 'AndroidDocumentBridge' out/upstream-freecad-gui/native/libFreeCADGui.so; then
+            echo "::error::Native FreeCADGui is older than the Android SAF file-open fix. Run upstream-freecadgui-full-android.yml first."
+            exit 1
+          fi
+          # New GUI actions for probes 11/12 must NEVER be packaged with
+          # yesterday's native libFreeCADGui.so lacking their implementation.
+          if ! readelf --dyn-syms --wide out/upstream-freecad-gui/native/libFreeCADGui.so \
+            | awk '$7 != "UND" && $8 == "drnas_geometry_document_probe_version" { found=1 } END { exit !found }'; then
+            echo "::error::Native FreeCADGui lacks Coin3D real-document probes 11/12. Await the newest successful upstream ARM64 run; do not ship mixed sources."
+            exit 1
+          fi
+          for mod in TKXSBase TKDESTEP TKDEIGES TKLCAF TKCAF; do
+            test -s "out/occt-android/lib/lib${mod}.so" || { echo "::error::Missing complete OCCT lib${mod}.so"; exit 1; }
+          done
           bash scripts/verify-android-elf.sh "$GITHUB_WORKSPACE/out/occt-android"
           echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/out/full-gui/host-icu73/lib" >> "$GITHUB_ENV"
 
+      - name: Download completed binding bundle from the selected run
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.bindings.outputs.run }}
+          github-token: ${{ github.token }}
+          name: android-python-bindings-arm64
+          path: out/bindings
+      - name: Preflight binding ABI and transitive libraries then integrate into native payload
+        run: |
+          set -euo pipefail
+          sha256sum -c out/bindings/android-python-bindings-arm64.sha256
+          mkdir -p out/bindings/runtime
+          tar xzf out/bindings/android-python-bindings-arm64.tar.gz -C out/bindings/runtime
+          python3 full-gui/integrated-apk/integrate-bindings.py
+          python3 -m venv "$RUNNER_TEMP/wrapper-tools"
+          "$RUNNER_TEMP/wrapper-tools/bin/pip" install --only-binary=:all: 'shiboken6-generator==6.8.3'
+          generator=$("$RUNNER_TEMP/wrapper-tools/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib") + "/shiboken6_generator")')
+          git clone --quiet --depth=1 --branch v6.8.3 https://github.com/pyside/pyside-setup.git "$RUNNER_TEMP/pyside-source"
+          bash full-gui/integrated-apk/build-shiboken-pointer-wrapper.sh \
+            "$RUNNER_TEMP/pyside-source" "$generator" \
+            "$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin" \
+            out/full-deps/python out/upstream-freecad-gui/native \
+            out/upstream-freecad-gui/python-bindings/shiboken6/Shiboken.abi3.so
+          cp -a full-gui/upstream/python-compat out/upstream-freecad-gui/
+          python3 full-gui/upstream/verify-native-python-bindings.py out/upstream-freecad-gui --strict
+
+      # The native GUI artifact may predate the Qt default-FBO bridge.
+      # Apply AFTER integrate-bindings.py, which includes its older GL pair.
+      # Rebuild only GL4ES/GLU from current integration sources, retaining
+      # the verified FreeCAD/Coin binaries and all dependency caches.
+      - name: Remove artifact OpenGL payload before restoring current bridge
+        run: rm -rf out/upstream-freecad-gui/opengl-compat
+      - name: Restore GL4ES with Qt default framebuffer bridge
+        id: qt_fbo_gl
+        uses: actions/cache/restore@v4
+        with:
+          path: out/upstream-freecad-gui/opengl-compat
+          key: freecadgui-gl4es-glu-arm64-a025615-2fed2bd-v1-${{ hashFiles('full-gui/upstream/build-android-gl4es-glu.sh', 'full-gui/upstream/patch-qt-gl-state.py') }}
+      - name: Build and require exported Qt framebuffer bridge
+        run: |
+          set -euo pipefail
+          gl=out/upstream-freecad-gui/opengl-compat/lib/libGL.so
+          if ! readelf --dyn-syms --wide "$gl" 2>/dev/null | awk '$7 != "UND" && $8 == "drnas_gl4es_qt_raster_state_v3" { found=1 } END { exit !found }'; then
+            bash full-gui/upstream/build-android-gl4es-glu.sh
+          fi
+          readelf --dyn-syms --wide "$gl" | awk '$7 != "UND" && $8 == "drnas_gl4es_qt_raster_state_v3" { found=1 } END { exit !found }'
+          for name in GL GLU; do
+            readelf -h "out/upstream-freecad-gui/opengl-compat/lib/lib${name}.so" | grep -q AArch64
+          done
+          echo 'PASS: current Android GL4ES exports Qt default framebuffer bridge'
+      - name: Cache verified GL4ES Qt framebuffer bridge
+        if: steps.qt_fbo_gl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/upstream-freecad-gui/opengl-compat
+          key: freecadgui-gl4es-glu-arm64-a025615-2fed2bd-v1-${{ hashFiles('full-gui/upstream/build-android-gl4es-glu.sh', 'full-gui/upstream/patch-qt-gl-state.py') }}
+
+      - name: Resolve successful NumPy wheel workflow run
+        id: numpy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_NUMPY_RUN: ${{ inputs.numpy_run_id }}
+        run: |
+          set -euo pipefail
+          run="${INPUT_NUMPY_RUN:-40081766053}"
+          if [ -z "$run" ]; then
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/numpy-android-arm64.yml/runs?branch=feature/full-freecad-android&status=success&per_page=10" --jq '.workflow_runs[0].id')"
+          fi
+          test "$run" != null && [[ "$run" =~ ^[0-9]+$ ]]
+          info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")"
+          test "$(jq -r .conclusion <<< "$info")" = success
+          test "$(jq -r .head_branch <<< "$info")" = feature/full-freecad-android
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Download verified NumPy CPython 3.14 Android ARM64 wheel
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.numpy.outputs.run }}
+          github-token: ${{ github.token }}
+          name: drnas-numpy-cp314-android-arm64
+          path: out/numpy-wheel
+      - name: Stage NumPy wheel for APK packaging and verify native ABI
+        run: |
+          set -euo pipefail
+          mkdir -p out/integrated-freecad-qtapk
+          python3 full-gui/integrated-apk/stage-numpy-wheel.py out/numpy-wheel out/integrated-freecad-qtapk/numpy-stage
       - name: Stage native FreeCADGui and all verified Android dependencies
         env:
           UPSTREAM_GUI_RUN_ID: ${{ steps.upstream.outputs.run_id }}
         run: bash full-gui/integrated-apk/stage-runtime.sh
+
+      - name: Stage and read back pinned FreeCAD workbench modules and Qt resources
+        run: |
+          python3 full-gui/integrated-apk/stage-bim-resources.py \
+            .deps/freecad-runtime-resources out/upstream-freecad-gui/resources \
+            "$GITHUB_WORKSPACE/out/full-deps/qt/$QT_VERSION/gcc_64/libexec/rcc"
+          python3 -m venv "$RUNNER_TEMP/workbench-qt"
+          "$RUNNER_TEMP/workbench-qt/bin/python" -m pip install --only-binary=:all: "PySide6-Essentials==$QT_VERSION"
+          "$RUNNER_TEMP/workbench-qt/bin/python" full-gui/integrated-apk/verify-workbench-resources.py out/upstream-freecad-gui/resources
+          python3 -m unittest discover -s tests -p 'test_android_*.py' -v
 
       - name: Configure Android QtActivity and real FreeCAD native GUI integration
         run: |
@@ -180,23 +500,65 @@ jobs:
             --target drnas_freecad_qtgui_make_apk --parallel 4 \
             2>&1 | tee out/integrated-freecad-qtapk/compile.log
 
+      - name: Install ZIP packer for deferred native runtime
+        run: |
+          set -euo pipefail
+          if ! command -v zip >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zip
+          fi
+
+      - name: Repack FreeCADGui as deferred native libraries and re-sign Safe Mode APK
+        run: bash full-gui/integrated-apk/package-safe-mode.sh
+
       - name: Verify actual APK ABI, signatures and native GUI library presence
         run: |
           set -euo pipefail
-          apk="$(find .build/freecad-native-integration -type f -name '*.apk' -print -quit)"
+          apk="out/integrated-freecad-qtapk/DRNAS-FreeCAD-GuiNative-QtActivity-ARM64-SafeMode-debug.apk"
           test -n "$apk" && test -s "$apk"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" \
             | tee out/integrated-freecad-qtapk/badging.txt
           grep -F "package: name='org.drnas.freecad.integrated'" out/integrated-freecad-qtapk/badging.txt
           unzip -Z1 "$apk" > out/integrated-freecad-qtapk/apk-files.txt
+          # The C++ JNI bridge must resolve its Java peer at runtime.
+          python3 - "$apk" <<'PY_ANDROID_SAF_DEX'
+          from pathlib import Path
+          import sys
+          from zipfile import ZipFile
+          with ZipFile(Path(sys.argv[1])) as package:
+              dexes = [name for name in package.namelist()
+                       if name.startswith("classes") and name.endswith(".dex")]
+              assert dexes, "Android APK contains no DEX bytecode"
+              for clazz in ("AndroidDocumentBridge", "DocumentPickerActivity"):
+                  signature = ("Lorg/drnas/freecad/bootstrap/" + clazz + ";").encode()
+                  assert any(signature in package.read(name) for name in dexes), (
+                      f"{clazz} missing from packaged DEX"
+                  )
+          print("PASS: APK contains Java SAF document import bridge")
+          PY_ANDROID_SAF_DEX
           grep -Fx 'lib/arm64-v8a/libFreeCADGui.so' out/integrated-freecad-qtapk/apk-files.txt
+          for module in Measure MeasureGui; do
+            grep -Fx "lib/arm64-v8a/$module.so" out/integrated-freecad-qtapk/apk-files.txt
+            grep -Fx "assets/drnas/freecad/lib/$module.so" out/integrated-freecad-qtapk/apk-files.txt
+          done
+          grep -Fx 'assets/drnas/freecad/Mod/Measure/InitGui.py' out/integrated-freecad-qtapk/apk-files.txt
+          grep -Fx 'assets/drnas/freecad/lib/typing_extensions.py' out/integrated-freecad-qtapk/apk-files.txt
           for required in FreeCADBase FreeCADApp Coin GL GLU TKBO TKBRep; do
             grep -Fx "lib/arm64-v8a/lib${required}.so" out/integrated-freecad-qtapk/apk-files.txt
           done
-          cp "$apk" out/integrated-freecad-qtapk/DRNAS-FreeCAD-GuiNative-QtActivity-ARM64-Alpha.apk
+          unzip -p "$apk" lib/arm64-v8a/libGL.so > out/integrated-freecad-qtapk/apk-libGL.so
+          readelf --dyn-syms --wide out/integrated-freecad-qtapk/apk-libGL.so \
+            | awk '$7 != "UND" && $8 == "drnas_gl4es_qt_raster_state_v3" { found=1 } END { exit !found }'
+          rm out/integrated-freecad-qtapk/apk-libGL.so
+          # Verify transitive dependencies for EVERY arm64 library, not only
+          # FreeCADGui/Base/App. Prior signed APK crashed instantly because
+          # Qt6PrintSupport, Qt6Network and Qt6Xml were not packaged.
+          python3 full-gui/integrated-apk/verify-apk-native-dependencies.py "$apk" \
+            2>&1 | tee out/integrated-freecad-qtapk/native-dt-needed-audit.txt
+          python3 full-gui/upstream/audit-python-bindings.py "$apk" --require-all
           (cd out/integrated-freecad-qtapk && sha256sum *.apk > APK-SHA256SUMS.txt)
-          echo 'PASS: Signed ARM64 APK bundles actual upstream FreeCADGui/FreeCADApp/FreeCADBase and Coin3D.'
+          echo 'PASS: Signed SAFE MODE ARM64 APK bundles FreeCADGui and Coin3D without eager QtLoader loading.'
           echo 'NOTICE: Runtime and FreeCAD desktop MainWindow have not yet been tested on a physical phone.'
 
       - name: Upload APK and diagnostics even if integration fails

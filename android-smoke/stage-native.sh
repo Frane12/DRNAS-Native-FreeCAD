@@ -12,6 +12,9 @@ SDK_LIB="$PREFIX/lib"
 DIR="$ROOT/android-smoke/app/src/main/jniLibs/arm64-v8a"
 OBJ="$ROOT/out/apk-obj"
 mkdir -p "$DIR" "$OBJ"
+FREECAD_BASE_LIB="$ROOT/out/freecad-base-probe/android/lib/libdrnas_freecadbase_probe.so"
+[[ -f "$FREECAD_BASE_LIB" ]] || { echo "FreeCADBase source probe library missing" >&2; exit 1; }
+cp "$FREECAD_BASE_LIB" "$DIR/"
 [[ -f "$SDK_LIB/libTKBO.so" && -f "$SDK_INC/BRepAlgoAPI_Cut.hxx" ]] ||
   { echo "OCCT cache missing; refusing to recompile OCCT" >&2; exit 1; }
 [[ -x "$CXX" ]] || { echo "NDK compiler missing" >&2; exit 1; }
@@ -35,8 +38,20 @@ fi
   -I"$ROOT/native-tests" -c \
   "$ROOT/android-smoke/jni/drnas_smoke_jni.cpp" -o "$OBJ/jni.o"
 "$CXX" -shared -Wl,--no-undefined -Wl,-soname,libdrnas_freecad_smoke.so \
-  -L"$DIR" "$OBJ/jni.o" -ldrnas_occt_geometry \
+  -L"$DIR" "$OBJ/jni.o" -ldrnas_occt_geometry -ldrnas_freecadbase_probe -ldl \
   -o "$DIR/libdrnas_freecad_smoke.so"
+readelf --dyn-syms --wide "$DIR/libdrnas_freecad_smoke.so" | \
+  grep -q "Java_org_drnas_freecad_smoke_NativeCAD_nativeCheckFullFreeCADCore"
+
+# OCCT tessellation bridge: separate native module, cached C++ object.
+"${CACHE[@]}" "$CXX" -std=c++17 -O2 -fPIC \
+  -I"$SDK_INC" -c "$ROOT/android-smoke/jni/drnas_occt_mesh.cpp" \
+  -o "$OBJ/mesh.o"
+"$CXX" -shared -Wl,--no-undefined -Wl,-soname,libdrnas_occt_mesh.so \
+  "$OBJ/mesh.o" -L"$SDK_LIB" \
+  -lTKBO -lTKBool -lTKPrim -lTKMesh -lTKTopAlgo -lTKGeomAlgo \
+  -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel \
+  -o "$DIR/libdrnas_occt_mesh.so"
 
 # Android app loader finds all transitive DSOs in its lib/arm64-v8a namespace.
 cp "$SDK_LIB"/libTK*.so "$DIR/"

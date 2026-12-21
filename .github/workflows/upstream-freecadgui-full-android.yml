@@ -1,6 +1,14 @@
 name: DRNAS REAL upstream FreeCADGui Full ARM64 Build
 on:
   push:
+    branches: [feature/full-freecad-android, diagnostics/partdesign-shiboken-20261026]
+    paths:
+      - 'full-gui/upstream/**'
+      - '.github/workflows/upstream-freecadgui-full-android.yml'
+  # Draft PR targeting the trusted FreeCAD feature branch can restore its Qt,
+  # Boost, ICU, Python, Xerces caches. Ordinary diagnostic-branch pushes cannot.
+  # Native ABI is unaffected by Android packaging-only edits.
+  pull_request:
     branches: [feature/full-freecad-android]
     paths:
       - 'full-gui/upstream/**'
@@ -9,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 env:
   FREECAD_REF: 'd4ffc7f725973e073907746e88d320d3e438fd34'
@@ -16,10 +25,11 @@ env:
   NDK_VERSION: '27.2.12479018'
   ANDROID_API: '26'
   CCACHE_DIR: ${{ github.workspace }}/.cache/full-freecad
-  CCACHE_MAXSIZE: '2G'
+  CCACHE_MAXSIZE: '4G'
   CCACHE_COMPRESS: 'true'
   CCACHE_BASEDIR: ${{ github.workspace }}
   CCACHE_NOHASHDIR: 'true'
+  CCACHE_COMPILERCHECK: 'content'
 
 concurrency:
   group: drnas-genuine-freecadgui-full-build-${{ github.ref }}
@@ -27,11 +37,20 @@ concurrency:
 
 jobs:
   upstream-freecadgui:
+    # Restore packaging reuses the phone-tested native artifact; no recompilation.
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[restore-working]')
     name: Compile REAL upstream FreeCADGui, FreeCADApp, FreeCADBase Android arm64
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Build only the experimental branch code, not a merged production GUI.
+          # The PR event still grants read-only access to the base branch's caches.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify read-only native registration diagnostics
+        run: python3 -m unittest discover -s tests -p 'test_native_type_shiboken_diagnostics.py' -v
+
       - name: Python host tools matching FreeCAD embedded ABI
         uses: actions/setup-python@v5
         with:
@@ -49,12 +68,54 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
           fi
 
-      - name: Restore verified OCCT Android geometry SDK
+      # Previous SDK compiled only geometry. Part imports STEP/IGES/OCAF and
+      # requires Interface_Static.hxx and the corresponding OCCT toolkits.
+      - name: Restore extended Android OCCT CAD SDK (geometry + DataExchange + OCAF)
         id: occt
         uses: actions/cache/restore@v4
         with:
           path: out/occt-android
+          key: occt-fullcad-android-arm64-V7_9_3-ndk27.2-api26-v1-${{ hashFiles('scripts/build-occt-android.sh', 'scripts/verify-android-elf.sh') }}
+      - name: Reuse geometry SDK while extending missing OCCT toolkits
+        if: steps.occt.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: out/occt-android
           key: occt-install-android-arm64-V7_9_3-ndk27.2-api26-v1-${{ hashFiles('scripts/build-occt-android.sh', 'scripts/verify-android-elf.sh') }}
+          restore-keys: |
+            occt-install-android-arm64-V7_9_3-ndk27.2-api26-v1-
+      - name: Restore previous OCCT object compilation cache
+        if: steps.occt.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/ccache
+          key: ccache-android-arm64-V7_9_3-ndk27.2-api26-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-android-arm64-V7_9_3-ndk27.2-api26-
+      - name: Build complete OCCT STEP IGES and OCAF Android modules
+        if: steps.occt.outputs.cache-hit != 'true'
+        env:
+          OCCT_FULL_CAD: '1'
+          CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+        run: |
+          set -euo pipefail
+          bash scripts/build-occt-android.sh
+      - name: Verify full native OCCT SDK before FreeCAD compilation
+        run: |
+          set -euo pipefail
+          for file in Interface_Static.hxx STEPControl_Reader.hxx IGESControl_Reader.hxx TDF_Label.hxx; do
+            test -s "out/occt-android/include/opencascade/$file" || { echo "::error::Missing OCCT $file"; exit 1; }
+          done
+          for lib in TKXSBase TKDESTEP TKDEIGES TKLCAF TKCAF; do
+            test -s "out/occt-android/lib/lib${lib}.so" || { echo "::error::Missing OCCT lib${lib}.so"; exit 1; }
+          done
+          bash scripts/verify-android-elf.sh "$GITHUB_WORKSPACE/out/occt-android"
+      - name: Save complete OCCT Android SDK for later GUI builds
+        if: steps.occt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/occt-android
+          key: occt-fullcad-android-arm64-V7_9_3-ndk27.2-api26-v1-${{ hashFiles('scripts/build-occt-android.sh', 'scripts/verify-android-elf.sh') }}
       - name: Restore compiled Qt 6 Android GUI SDK / QtSvg / host Qt tools
         id: qt
         uses: actions/cache/restore@v4
@@ -100,12 +161,23 @@ jobs:
       - name: Verify complete Android-target dependency caches
         run: |
           set -euo pipefail
-          for key in "${{ steps.occt.outputs.cache-hit }}" "${{ steps.qt.outputs.cache-hit }}" \
-                     "${{ steps.yaml.outputs.cache-hit }}" "${{ steps.icu.outputs.cache-hit }}" \
-                     "${{ steps.python.outputs.cache-hit }}" "${{ steps.xerces.outputs.cache-hit }}" \
-                     "${{ steps.boost.outputs.cache-hit }}" "${{ steps.host_icu.outputs.cache-hit }}"; do
-            [[ "$key" == true ]] || { echo "::error::Missing verified dependency cache"; exit 1; }
+          # Full OCCT (including STEP, IGES and OCAF) was verified above,
+          # regardless of whether it was restored or newly compiled.
+          # Identify missing *other* dependencies without falsely failing on
+          # the OCCT cache-miss that this run successfully rebuilt and saved.
+          for cache in \
+            "Qt6:${{ steps.qt.outputs.cache-hit }}" \
+            "yaml-cpp:${{ steps.yaml.outputs.cache-hit }}" \
+            "ICU75:${{ steps.icu.outputs.cache-hit }}" \
+            "CPython3.14:${{ steps.python.outputs.cache-hit }}" \
+            "Xerces-C:${{ steps.xerces.outputs.cache-hit }}" \
+            "Boost:${{ steps.boost.outputs.cache-hit }}" \
+            "Host-ICU73:${{ steps.host_icu.outputs.cache-hit }}"; do
+            name="${cache%%:*}"
+            hit="${cache#*:}"
+            [[ "$hit" == true ]] || { echo "::error::Missing verified Android dependency cache: $name"; exit 1; }
           done
+          echo "PASS: previously built or restored full OCCT STEP/IGES/OCAF SDK is preserved and verified."
           test -f out/full-deps/qt/$QT_VERSION/android_arm64_v8a/lib/cmake/Qt6OpenGLWidgets/Qt6OpenGLWidgetsConfig.cmake
           test -f out/full-deps/qt/$QT_VERSION/android_arm64_v8a/lib/cmake/Qt6SvgWidgets/Qt6SvgWidgetsConfig.cmake
           test -f out/full-deps/boost/include/boost/bimap.hpp
@@ -118,13 +190,50 @@ jobs:
         with:
           path: out/upstream-freecad-gui/opengl-compat
           key: freecadgui-gl4es-glu-arm64-a025615-2fed2bd-v1-${{ hashFiles('full-gui/upstream/build-android-gl4es-glu.sh') }}
+      - name: Build patched GL4ES and GLU on cache miss
+        if: steps.gl.outputs.cache-hit != 'true'
+        run: bash full-gui/upstream/build-android-gl4es-glu.sh
+      - name: Cache patched native GL4ES and GLU
+        if: steps.gl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/upstream-freecad-gui/opengl-compat
+          key: freecadgui-gl4es-glu-arm64-a025615-2fed2bd-v1-${{ hashFiles('full-gui/upstream/build-android-gl4es-glu.sh') }}
       - name: Demand real Bionic GL4ES and GLU before FreeCADGui configure
         run: |
           set -euo pipefail
-          test "${{ steps.gl.outputs.cache-hit }}" = true
-          test -f out/upstream-freecad-gui/opengl-compat/lib/libGL.so
-          test -f out/upstream-freecad-gui/opengl-compat/lib/libGLU.so
+          test -s out/upstream-freecad-gui/opengl-compat/lib/libGL.so
+          test -s out/upstream-freecad-gui/opengl-compat/lib/libGLU.so
+          readelf -h out/upstream-freecad-gui/opengl-compat/lib/libGL.so | grep -q AArch64
           readelf -h out/upstream-freecad-gui/opengl-compat/lib/libGLU.so | grep -q AArch64
+      # Actual Part geometry needs native FreeType/HarfBuzz shaping.
+      # Cache compiled AArch64 archives independently of expensive OCCT.
+      - name: Restore Android FreeType HarfBuzz SDK
+        id: fonts
+        uses: actions/cache/restore@v4
+        with:
+          path: out/full-deps/font-text
+          key: drnas-freecad-font-text-static-arm64-ndk27-v1-${{ hashFiles('full-gui/upstream/build-freetype-harfbuzz-android.sh') }}
+      - name: Compile genuine Android FreeType HarfBuzz if not cached
+        if: steps.fonts.outputs.cache-hit != 'true'
+        run: bash full-gui/upstream/build-freetype-harfbuzz-android.sh
+      - name: Verify native text geometry libraries
+        run: |
+          set -euo pipefail
+          test -s out/full-deps/font-text/include/freetype2/ft2build.h
+          test -s out/full-deps/font-text/include/harfbuzz/hb.h
+          for lib in libfreetype.a libharfbuzz.a; do
+            readelf -h "out/full-deps/font-text/lib/$lib" | awk '
+              /Machine:/ { if ($0 !~ /AArch64/) bad=1; count++ }
+              END { if (bad || !count) exit 1 }'
+          done
+      - name: Cache genuine FreeType HarfBuzz Android SDK
+        if: steps.fonts.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/full-deps/font-text
+          key: drnas-freecad-font-text-static-arm64-ndk27-v1-${{ hashFiles('full-gui/upstream/build-freetype-harfbuzz-android.sh') }}
+
       - name: Restore incremental compiler cache, including from headless core runs
         uses: actions/cache/restore@v4
         with:
@@ -133,9 +242,43 @@ jobs:
           restore-keys: |
             full-freecad-android-arm64-ndk27-
 
+      - name: Verify restored incremental compiler cache
+        run: |
+          set -euo pipefail
+          ccache --version
+          ccache --max-size "$CCACHE_MAXSIZE"
+          ccache --show-stats
+          echo "Incremental compiler cache restored; only changed source files should recompile."
+
       - name: Attempt REAL upstream FreeCADGui CMake + compilation
         id: build
         run: bash full-gui/upstream/build-real-freecadgui.sh
+
+      - name: Stage real native FreeCAD Part, Sketcher, PartDesign workbench UI and icons
+        if: ${{ steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 full-gui/upstream/stage-full-resources.py \
+            .deps/freecad-upstream-full \
+            .build/freecad-upstream-real-gui-arm64 \
+            out/upstream-freecad-gui/resources
+
+      - name: Audit packaged Python GUI bindings without masking missing dependencies
+        if: ${{ steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 full-gui/upstream/audit-python-bindings.py out/upstream-freecad-gui/resources \
+            | tee out/upstream-freecad-gui/python-bindings-audit.txt
+          echo "Python binding audit is informational until actual Android ARM64 builds are integrated."
+          python3 full-gui/upstream/verify-native-python-bindings.py out/upstream-freecad-gui/resources \
+            > out/upstream-freecad-gui/native-python-bindings-audit.txt 2>&1 || {
+              cat out/upstream-freecad-gui/native-python-bindings-audit.txt
+              exit 1
+            }
+          cat out/upstream-freecad-gui/native-python-bindings-audit.txt
+          echo "Native ELF validation is informational; --strict will be enabled only after real binding build and APK staging."
+          echo "Native binding inventory recorded; missing bindings remain a known blocker for GUI Python commands."
+
 
       - name: Preserve any validated native FreeCADGui/Base/App .so on FAILURE
         if: ${{ always() && steps.build.outcome != 'skipped' }}
@@ -144,20 +287,55 @@ jobs:
           stage="$GITHUB_WORKSPACE/out/upstream-freecad-gui/native"
           libdir="$GITHUB_WORKSPACE/.build/freecad-upstream-real-gui-arm64/lib"
           mkdir -p "$stage"
-          for name in FreeCADBase FreeCADApp FreeCADGui; do
-            file="$libdir/lib${name}.so"
-            if [[ ! -f "$file" ]]; then
-              echo "Not built yet: lib${name}.so"
-              continue
-            fi
+          # Save ALL genuine native upstream libraries needed by Android.
+          # In particular, libCoin.so is a direct dependency of FreeCADGui.
+          : > "$stage/SHA256SUMS"
+          test -d "$libdir"
+          while IFS= read -r -d '' file; do
+            base="$(basename "$file")"
             readelf -h "$file" | grep -q 'Machine:.*AArch64'
+            readelf -h "$file" | grep -q 'Type:.*DYN'
             if readelf -d "$file" | grep -Eq 'libc\.so\.6|ld-linux|libstdc\+\+\.so\.6'; then
               echo "::error::Rejecting host Linux ABI library: $file"
               exit 1
             fi
-            cp -L "$file" "$stage/lib${name}.so"
-            ( cd "$stage" && sha256sum "lib${name}.so" >> SHA256SUMS )
-          done
+            cp -L "$file" "$stage/$base"
+            ( cd "$stage" && sha256sum "$base" >> SHA256SUMS )
+          done < <(find "$libdir" -maxdepth 1 -type f -name '*.so' -print0 | sort -z)
+          # Original FreeCAD modules live in build/Mod/<workbench>/ rather than build/lib/.
+          builddir="$GITHUB_WORKSPACE/.build/freecad-upstream-real-gui-arm64"
+          # Stage ALL genuine upstream workbench ELFs, not just the
+          # six explicit Part/Sketcher/PartDesign Python modules. Part and
+          # Sketcher require original Materials.so and MatGui.so at runtime.
+          # The previous 2731-target build succeeded but omitted both from
+          # the artifact; save the transitive ELF dependency closure now.
+          while IFS= read -r -d '' src; do
+            base="$(basename "$src")"
+            readelf -h "$src" | grep -q 'Machine:.*AArch64'
+            readelf -h "$src" | grep -q 'Type:.*DYN'
+            if readelf -d "$src" | grep -Eq 'libc\\.so\\.6|ld-linux|libstdc\\+\\+\\.so\\.6'; then
+              echo "::error::Rejecting host Linux workbench module: $src"
+              exit 1
+            fi
+            if [[ -e "$stage/$base" ]]; then
+              cmp -s "$src" "$stage/$base" || {
+                echo "::error::Workbench library name collision: $base"
+                exit 1
+              }
+            else
+              cp -L "$src" "$stage/$base"
+              ( cd "$stage" && sha256sum "$base" >> SHA256SUMS )
+            fi
+          done < <(find "$builddir/Mod" -type f -name '*.so' -print0 | sort -z)
+          if [[ "${{ steps.build.outcome }}" == success ]]; then
+            for required in libFreeCADBase.so libFreeCADApp.so libFreeCADGui.so libCoin.so Materials.so MatGui.so Part.so PartGui.so Sketcher.so SketcherGui.so _PartDesign.so PartDesignGui.so Measure.so MeasureGui.so; do
+              test -s "$stage/$required" || {
+                echo "::error::Missing real upstream $required after successful build"
+                exit 1
+              }
+            done
+          fi
+          echo "Saved $(find "$stage" -maxdepth 1 -type f -name '*.so' | wc -l) upstream ARM64 libraries and workbenches"
 
       - name: Compiler cache reuse diagnostic
         if: always()
@@ -176,3 +354,13 @@ jobs:
           path: out/upstream-freecad-gui/
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Launch APK integration after successful native build
+        # Pull-request diagnostics must never dispatch or publish a production APK.
+        if: success() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run freecadgui-qtactivity-native-apk.yml --ref "$GITHUB_REF_NAME" -f upstream_run_id="$GITHUB_RUN_ID"
+          echo "Triggered DRNAS APK integration from $GITHUB_RUN_ID"
