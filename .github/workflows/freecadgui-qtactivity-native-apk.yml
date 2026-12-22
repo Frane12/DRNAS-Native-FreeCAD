@@ -108,7 +108,8 @@ jobs:
                             startswith("full-gui/qt-activity/") or
                             startswith("tests/") or
                             . == ".github/workflows/freecadgui-qtactivity-native-apk.yml" or
-                            . == ".github/workflows/freecad-validated-prerelease.yml") | not)] | length == 0' <<< "$comparison" >/dev/null; then
+                            . == ".github/workflows/freecad-validated-prerelease.yml" or
+                        . == ".github/workflows/freecad-validated-prerelease-035.yml") | not)] | length == 0' <<< "$comparison" >/dev/null; then
                   run_id="$latest"
                   reuse_native=1
                   echo "Verified packaging-only diff: reuse native $latest at $native_sha"
@@ -191,7 +192,8 @@ jobs:
                         startswith("tests/") or
                         . == "AGENTS.md" or . == "README.md" or . == "WORKING_BASELINE.md" or
                         . == ".github/workflows/freecadgui-qtactivity-native-apk.yml" or
-                        . == ".github/workflows/freecad-validated-prerelease.yml") | not)] | length == 0)' <<< "$comparison" >/dev/null || {
+                        . == ".github/workflows/freecad-validated-prerelease.yml" or
+                        . == ".github/workflows/freecad-validated-prerelease-035.yml") | not)] | length == 0)' <<< "$comparison" >/dev/null || {
               echo "::error::Native artifact source differs from packaging source in native-relevant inputs. Run full native build on the selected source."
               exit 1
             }
@@ -690,7 +692,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" \
             | tee out/integrated-freecad-qtapk/badging.txt
           grep -F "package: name='org.drnas.freecad.integrated'" out/integrated-freecad-qtapk/badging.txt
-          grep -F "versionCode='8'" out/integrated-freecad-qtapk/badging.txt
+          grep -F "versionCode='9'" out/integrated-freecad-qtapk/badging.txt
           test -s out/integrated-freecad-qtapk/upgrade-signing-status.txt
           unzip -Z1 "$apk" > out/integrated-freecad-qtapk/apk-files.txt
           # The C++ JNI bridge must resolve its Java peer at runtime.

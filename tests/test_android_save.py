@@ -90,6 +90,54 @@ class AndroidSaveTests(unittest.TestCase):
         self.assertFalse(self.save.finish_save(info['token'], True))
         self.assertTrue(self.gui.Modified)
 
+    def test_restore_proxy_arguments_are_never_dereferenced(self):
+        info = self.prepare()
+        class NativeRestoreProxy:
+            def __getattribute__(self, _name):
+                raise AssertionError('unsafe native proxy access during restore')
+            def __str__(self):
+                raise AssertionError('unsafe native proxy string conversion')
+        # Actual crash occurred in changed() while App.openDocument restored
+        # objects. A callback argument must never be dereferenced at all.
+        proxy = NativeRestoreProxy()
+        for callback in (self.save._observer.slotCreatedObject,
+                         self.save._observer.slotChangedObject,
+                         self.save._observer.slotDeletedObject,
+                         self.save._observer.slotChangedDocument,
+                         self.save._observer.slotRecomputedDocument,
+                         self.save._observer.slotCreatedDocument,
+                         self.save._observer.slotDeletedDocument):
+            callback(proxy)
+        self.assertFalse(self.save.finish_save(info['token'], True))
+        self.assertTrue(self.gui.Modified)
+        self.assertTrue(Path(info['path']).is_file())
+
+    def test_stale_pending_proxy_never_dereferenced_at_ack(self):
+        info = self.prepare()
+        class InvalidatedDocument:
+            def __getattribute__(self, _name):
+                raise AssertionError('unsafe stale document access at acknowledgment')
+        self.save._pending[info['token']]['document'] = InvalidatedDocument()
+        self.app.getDocument = lambda name: types.SimpleNamespace(Name=name)
+        self.assertFalse(self.save.finish_save(info['token'], True))
+        self.assertTrue(self.gui.Modified)
+        self.assertTrue(Path(info['path']).is_file())
+
+    def test_deleted_document_releases_session_and_pending_reference(self):
+        info = self.prepare()
+        self.save._observer.slotDeletedDocument(self.doc)
+        self.assertNotIn(self.doc.Name, self.save._sessions)
+        self.assertIsNone(self.save._pending[info['token']]['document'])
+        old = self.doc
+        self.doc = types.SimpleNamespace(Name=old.Name, Label='New', FileName='',
+                                         saveCopy=old.saveCopy)
+        self.app.ActiveDocument = self.doc
+        self.assertFalse(self.save.finish_save(info['token'], True))
+        self.assertTrue(self.gui.Modified)
+        self.assertTrue(Path(info['path']).is_file())
+        second = self.prepare('new-document')
+        self.assertNotEqual(info['key'], second['key'])
+
     def test_save_copy_keeps_edits_dirty_and_reuses_session_destination_key(self):
         first = self.prepare('first')
         second = self.prepare('second')
