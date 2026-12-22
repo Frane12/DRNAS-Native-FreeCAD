@@ -512,10 +512,10 @@ jobs:
 
       - name: Repack FreeCADGui as deferred native libraries and re-sign Safe Mode APK
         env:
-          FREECAD_UPGRADE_KEYSTORE_B64: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/full-freecad-android' && secrets.FREECAD_UPGRADE_KEYSTORE_B64 || '' }}
-          FREECAD_UPGRADE_STORE_PASS: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/full-freecad-android' && secrets.FREECAD_UPGRADE_STORE_PASS || '' }}
-          FREECAD_UPGRADE_KEY_PASS: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/full-freecad-android' && secrets.FREECAD_UPGRADE_KEY_PASS || '' }}
-          FREECAD_UPGRADE_KEY_ALIAS: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/full-freecad-android' && secrets.FREECAD_UPGRADE_KEY_ALIAS || '' }}
+          FREECAD_RELEASE_KEYSTORE_B64: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/full-freecad-android' && secrets.FREECAD_RELEASE_KEYSTORE_B64 || '' }}
+          FREECAD_RELEASE_STORE_PASS: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/full-freecad-android' && secrets.FREECAD_RELEASE_STORE_PASS || '' }}
+          FREECAD_RELEASE_KEY_PASS: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/full-freecad-android' && secrets.FREECAD_RELEASE_KEY_PASS || '' }}
+          FREECAD_RELEASE_KEY_ALIAS: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/full-freecad-android' && secrets.FREECAD_RELEASE_KEY_ALIAS || '' }}
         run: bash full-gui/integrated-apk/package-safe-mode.sh
 
       - name: Verify actual APK ABI, signatures and native GUI library presence

@@ -7,7 +7,7 @@ import unittest
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 SCRIPT=ROOT/'full-gui/integrated-apk/sign-compatible-apk.sh'
-EXPECTED='5a0a1097132a74c2d93ab63dc2d5eeb6904ecd274f6f2d974da263a7526c0daf'
+EXPECTED='96a794688fcb0d5ad48118ac75485a7b4654dde980e69bdb310a00d01a8a9f14'
 
 class TestSigning(unittest.TestCase):
     def run_case(self,cert,configured=True,partial=False):
@@ -28,18 +28,21 @@ else:
             (home/'.android'/'debug.keystore').write_bytes(b'diagnostic')
             apk=p/'out.apk';receipt=p/'receipt';input=p/'aligned.apk';input.write_bytes(b'APK MOCK')
             env={**os.environ,'ANDROID_HOME':str(p),'HOME':str(home),'RUNNER_TEMP':td,'MOCK_CERT':cert}
-            for k in ('FREECAD_UPGRADE_KEYSTORE_B64','FREECAD_UPGRADE_STORE_PASS','FREECAD_UPGRADE_KEY_PASS','FREECAD_UPGRADE_KEY_ALIAS'):env.pop(k,None)
+            for k in ('FREECAD_RELEASE_KEYSTORE_B64','FREECAD_RELEASE_STORE_PASS','FREECAD_RELEASE_KEY_PASS','FREECAD_RELEASE_KEY_ALIAS'):env.pop(k,None)
             if configured:
-                env['FREECAD_UPGRADE_KEYSTORE_B64']='YWJj'
-                if not partial:env['FREECAD_UPGRADE_STORE_PASS']='dummy-not-a-real-password'
+                env['FREECAD_RELEASE_KEYSTORE_B64']='YWJj'
+                if not partial:env['FREECAD_RELEASE_STORE_PASS']='dummy-not-a-real-password'
             r=subprocess.run(['bash',str(SCRIPT),str(input),str(apk),str(receipt)],env=env,text=True,capture_output=True)
             self.assertNotIn('dummy-not-a-real-password',r.stdout+r.stderr)
             return r.returncode,apk.exists(),receipt.read_text() if receipt.exists() else ''
     def test_exact_fingerprint_required(self):
         code,exists,receipt=self.run_case(EXPECTED)
-        self.assertEqual(code,0);self.assertTrue(exists);self.assertIn('UPGRADE_CERTIFICATE_MATCH',receipt)
+        self.assertEqual(code,0);self.assertTrue(exists);self.assertIn('NEW_RELEASE_CERTIFICATE_MATCH',receipt);self.assertIn('NOT_AN_UPDATE_TO_0.3.3',receipt)
     def test_wrong_cert_fails_closed(self):
         code,exists,receipt=self.run_case('00'*32)
+        self.assertNotEqual(code,0);self.assertFalse(exists);self.assertFalse(receipt)
+    def test_old_033_cert_fails_closed(self):
+        code,exists,receipt=self.run_case('5a0a1097132a74c2d93ab63dc2d5eeb6904ecd274f6f2d974da263a7526c0daf')
         self.assertNotEqual(code,0);self.assertFalse(exists);self.assertFalse(receipt)
     def test_missing_is_diagnostic(self):
         code,exists,receipt=self.run_case('00'*32,configured=False)
