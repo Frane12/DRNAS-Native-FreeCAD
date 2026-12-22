@@ -64,9 +64,10 @@ public final class AndroidSaveBridge {
                     throw new IOException("Save destination is not an Android document URI");
                 }
                 File local = validateSource(context, source);
-                long bytes = FcstdTransfer.write(local,
-                    () -> context.getContentResolver().openOutputStream(destination, "wt"));
-                Log.i(TAG, "PROVIDER_WRITE_OK bytes=" + bytes);
+                long bytes = FcstdTransfer.writeAndVerify(local,
+                    () -> context.getContentResolver().openOutputStream(destination, "wt"),
+                    () -> context.getContentResolver().openInputStream(destination));
+                Log.i(TAG, "PROVIDER_WRITE_VERIFIED bytes=" + bytes);
                 finish("SUCCESS", destination.toString(), "");
             } catch (Exception error) {
                 Log.e(TAG, "PROVIDER_WRITE_FAILED; private snapshot retained", error);

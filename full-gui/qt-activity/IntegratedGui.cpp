@@ -1340,6 +1340,11 @@ finally:
     new DrnasDocumentOpenRouter(freecad, standardAndroidOpen, [](int count) {
         DrnasDiagnostics::note(QStringLiteral("ANDROID_OPEN Std_Open ROUTED count=%1").arg(count));
     });
+    // The toolbar folder icon uses RecentFilesAction's default group command,
+    // which directly invokes Std_Open instead of emitting the child QAction.
+    new DrnasDocumentOpenRouter(freecad, standardAndroidOpen, [](int count) {
+        DrnasDiagnostics::note(QStringLiteral("ANDROID_OPEN Std_OpenGroup ROUTED count=%1").arg(count));
+    }, QStringLiteral("Std_OpenGroup"));
     DrnasDiagnostics::note(QStringLiteral("ANDROID_OPEN router installed; watches deferred Std_Open actions"));
     new DrnasDocumentSave(shell, freecad, androidSelect, standardAndroidOpen,
                          [](const QString& code, QString& error) {
@@ -1635,19 +1640,18 @@ except BaseException:
     coinRender->setVisible(false); // Replaced by explicit Render Lab phases.
     auto* renderLab = new DrnasRenderLab(shell, freecad, toolbar,
         [](const QString& code, QString& error) { return runOriginalFreeCADPython(code,error); });
-    // Android render isolation A/B: keep original Coin3D GUI, GL4ES and
-    // 1-second scheduling unchanged, but don't auto-import Measure by default.
-    // MeasureGui installs QuickMeasure (selection observer) at import time, so
-    // first prove the document geometry renders with these modules not forced.
-    // Users can enable the delayed imports using AUTO MEASURE; preference persists.
+    // Register the original native Measure commands by default, but only
+    // after the existing first Coin frame guard. Never force MeasureGui while
+    // the activity is constructing the GL viewport. Preserve the A/B opt-out
+    // and interrupted-import recovery guard.
     auto* measureAutoAction = toolbar->addAction(QStringLiteral("AUTO MEASURE"));
     measureAutoAction->setObjectName(QStringLiteral("drnasMeasureAutoImportToggle"));
     measureAutoAction->setCheckable(true);
     measureAutoAction->setToolTip(QStringLiteral(
-        "A/B rendering: OFF avoids forced Measure imports; ON loads Measure "
-        "5s after the first Coin frame, MeasureGui 2s later. Restart to compare."));
+        "Load original Measure commands after the first Coin frame (default ON). "
+        "OFF is retained for rendering diagnostics; restart to compare."));
     const QString measureAutoKey = QStringLiteral("nativeProbe/measureAutoEnabled");
-    measureAutoAction->setChecked(QSettings().value(measureAutoKey, false).toBool());
+    measureAutoAction->setChecked(QSettings().value(measureAutoKey, true).toBool());
 
     auto* measureTimerRaw = new QTimer(toolbar);
     measureTimerRaw->setObjectName(QStringLiteral("drnasMeasureDelayedBoot"));
@@ -1740,7 +1744,12 @@ except BaseException:
             : QStringLiteral(
                 "import sys\n"
                 "_drnas_mark('MEASURE_AB PRE_GUI core_loaded=' + str('Measure' in sys.modules))\n"
-                "import MeasureGui\n");
+                "import MeasureGui\n"
+                "import FreeCADGui as Gui\n"
+                "_drnas_missing_measure = {'Std_Measure', 'Std_MassProperties'} - set(Gui.listCommands())\n"
+                "if _drnas_missing_measure:\n"
+                "    raise RuntimeError('Native Measure commands missing: ' + repr(_drnas_missing_measure))\n"
+                "_drnas_mark('MEASURE_COMMANDS PASS Std_Measure Std_MassProperties')\n");
         QString error;
         const bool ok = runOriginalFreeCADPython(script, error);
         DrnasDiagnostics::note(QStringLiteral(
@@ -1748,6 +1757,7 @@ except BaseException:
         crashGuard.remove(key);
         crashGuard.sync();
         if (!ok) {
+            measureAction->setChecked(false); // Persist fail-safe opt-out; do not loop.
             DrnasDiagnostics::note(QStringLiteral(
                 "MEASURE_BOOT STOP: no retry after failed import"));
             return;
@@ -1758,7 +1768,7 @@ except BaseException:
         } else {
             measureTimer->setProperty("stage", 2);
             DrnasDiagnostics::note(QStringLiteral(
-                "MEASURE_BOOT COMPLETE: core and GUI loaded sequentially"));
+                "MEASURE_BOOT COMPLETE: genuine core, GUI and both commands registered"));
         }
     });
     QTimer::singleShot(1000, toolbar, [measureTimer, measureAction] {
@@ -1787,6 +1797,7 @@ except BaseException:
                 .arg(interrupted));
             crashGuard.remove(key);
             crashGuard.sync();
+            measureAction->setChecked(false); // Preserve crash-safe choice on subsequent boots.
             return;
         }
         DrnasDiagnostics::note(QStringLiteral(

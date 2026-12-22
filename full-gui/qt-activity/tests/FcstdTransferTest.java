@@ -3,6 +3,8 @@ package org.drnas.freecad.bootstrap;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -26,9 +28,26 @@ public final class FcstdTransferTest {
         byte[] original = Files.readAllBytes(source.toPath());
         File destination = new File(root, "existing.FCStd");
         Files.write(destination.toPath(), new byte[original.length + 8192]);
-        long bytes = FcstdTransfer.write(source, () -> new FileOutputStream(destination, false));
+        long bytes = FcstdTransfer.writeAndVerify(source, () -> new FileOutputStream(destination, false),
+                () -> new FileInputStream(destination));
         require(bytes == original.length);
         require(Arrays.equals(original, Files.readAllBytes(destination.toPath())));
+        // Simulate a provider returning successful writes and closes but retaining a 0-byte file.
+        for (byte[] bad : new byte[][]{new byte[0], new byte[original.length], new byte[original.length + 1]}) {
+            boolean rejected = false;
+            try {
+                FcstdTransfer.writeAndVerify(source, ByteArrayOutputStream::new,
+                        () -> new ByteArrayInputStream(bad));
+            } catch (IOException expected) { rejected = true; }
+            require(rejected);
+            require(Arrays.equals(original, Files.readAllBytes(source.toPath())));
+        }
+        boolean readFailed = false;
+        try {
+            FcstdTransfer.writeAndVerify(source, ByteArrayOutputStream::new,
+                    () -> { throw new IOException("provider readback failed"); });
+        } catch (IOException expected) { readFailed = true; }
+        require(readFailed);
         for (String failure : new String[]{"open", "write", "flush", "close"}) {
             boolean failed = false;
             try {
@@ -57,6 +76,6 @@ public final class FcstdTransferTest {
             FcstdTransfer.write(invalid, () -> { opened[0] = true; return new ByteArrayOutputStream(); });
             throw new AssertionError();
         } catch (IOException expected) { require(!opened[0]); }
-        System.out.println("PASS: FCStd transfer, truncation, revoked permission, write/flush/close failures, snapshot retention");
+        System.out.println("PASS: FCStd transfer and byte-for-byte readback, silent data loss, revoked permission, write/flush/close failures, snapshot retention");
     }
 }

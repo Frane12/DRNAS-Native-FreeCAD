@@ -107,7 +107,8 @@ jobs:
                     select((startswith("full-gui/integrated-apk/") or
                             startswith("full-gui/qt-activity/") or
                             startswith("tests/") or
-                            . == ".github/workflows/freecadgui-qtactivity-native-apk.yml") | not)] | length == 0' <<< "$comparison" >/dev/null; then
+                            . == ".github/workflows/freecadgui-qtactivity-native-apk.yml" or
+                            . == ".github/workflows/freecad-validated-prerelease.yml") | not)] | length == 0' <<< "$comparison" >/dev/null; then
                   run_id="$latest"
                   reuse_native=1
                   echo "Verified packaging-only diff: reuse native $latest at $native_sha"
@@ -189,7 +190,8 @@ jobs:
                         startswith("full-gui/qt-activity/") or
                         startswith("tests/") or
                         . == "AGENTS.md" or . == "README.md" or . == "WORKING_BASELINE.md" or
-                        . == ".github/workflows/freecadgui-qtactivity-native-apk.yml") | not)] | length == 0)' <<< "$comparison" >/dev/null || {
+                        . == ".github/workflows/freecadgui-qtactivity-native-apk.yml" or
+                        . == ".github/workflows/freecad-validated-prerelease.yml") | not)] | length == 0)' <<< "$comparison" >/dev/null || {
               echo "::error::Native artifact source differs from packaging source in native-relevant inputs. Run full native build on the selected source."
               exit 1
             }
@@ -688,7 +690,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" \
             | tee out/integrated-freecad-qtapk/badging.txt
           grep -F "package: name='org.drnas.freecad.integrated'" out/integrated-freecad-qtapk/badging.txt
-          grep -F "versionCode='7'" out/integrated-freecad-qtapk/badging.txt
+          grep -F "versionCode='8'" out/integrated-freecad-qtapk/badging.txt
           test -s out/integrated-freecad-qtapk/upgrade-signing-status.txt
           unzip -Z1 "$apk" > out/integrated-freecad-qtapk/apk-files.txt
           # The C++ JNI bridge must resolve its Java peer at runtime.
@@ -700,12 +702,13 @@ jobs:
               dexes = [name for name in package.namelist()
                        if name.startswith("classes") and name.endswith(".dex")]
               assert dexes, "Android APK contains no DEX bytecode"
-              for clazz in ("AndroidDocumentBridge", "DocumentPickerActivity"):
+              for clazz in ("AndroidDocumentBridge", "DocumentPickerActivity",
+                            "AndroidSaveBridge", "DocumentSaveActivity", "FcstdTransfer"):
                   signature = ("Lorg/drnas/freecad/bootstrap/" + clazz + ";").encode()
                   assert any(signature in package.read(name) for name in dexes), (
                       f"{clazz} missing from packaged DEX"
                   )
-          print("PASS: APK contains Java SAF document import bridge")
+          print("PASS: APK contains Java SAF document import and save bridges")
           PY_ANDROID_SAF_DEX
           grep -Fx 'lib/arm64-v8a/libFreeCADGui.so' out/integrated-freecad-qtapk/apk-files.txt
           for module in Measure MeasureGui; do

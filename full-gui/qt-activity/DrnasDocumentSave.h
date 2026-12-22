@@ -4,6 +4,8 @@
 #include "DrnasSaveNativeTrace.h"
 #include "StartupDiagnostics.h"
 #include <QDir>
+#include <QFileInfo>
+#include <array>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonDocument>
@@ -16,6 +18,16 @@
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
 #endif
+
+// Std_SaveGroup is the actual standard toolbar disk icon. Its default
+// GroupCommand invokes Std_Save directly, bypassing the child QAction.
+struct DrnasSaveCommand { const char* name; bool saveAs; bool copyOnly; };
+inline constexpr std::array<DrnasSaveCommand, 4> drnasSaveCommands{{
+    {"Std_Save", false, false},
+    {"Std_SaveGroup", false, false},
+    {"Std_SaveAs", true, false},
+    {"Std_SaveCopy", true, true}
+}};
 
 class DrnasDocumentSave final : public QObject {
     QPointer<QMainWindow> shell_;
@@ -61,12 +73,12 @@ class DrnasDocumentSave final : public QObject {
                               .arg(success ? QStringLiteral("SUCCESS") : status).arg(acknowledged));
         release();
         if (success) {
-            report_(acknowledged ? QStringLiteral("FCStd spremljen na odabrano odredište")
+            report_(acknowledged ? QStringLiteral("FCStd kopija spremljena i provjerena")
                                  : QStringLiteral("FCStd spremljen; status dokumenta nije osvježen"));
         } else if (status == QStringLiteral("CANCELLED")) {
             report_(QStringLiteral("Spremanje otkazano; lokalna kopija je sačuvana"));
         } else {
-            report_(QStringLiteral("Spremanje nije uspjelo; lokalna kopija je sačuvana. ")
+            report_(QStringLiteral("Spremanje nije potvrđeno; lokalna kopija je sačuvana. Odredište može biti nepotpuno. ")
                     + result.value(QStringLiteral("message")).toString().left(180));
         }
     }
@@ -112,7 +124,9 @@ class DrnasDocumentSave final : public QObject {
         }
         snapshot_ = QJsonDocument::fromJson(metadata.readAll()).object();
         const QString path = snapshot_.value(QStringLiteral("path")).toString();
-        if (snapshot_.value(QStringLiteral("token")).toString().isEmpty() || !QFile::exists(path)) {
+        const qint64 expectedBytes = static_cast<qint64>(snapshot_.value(QStringLiteral("bytes")).toDouble(-1));
+        if (snapshot_.value(QStringLiteral("token")).toString().isEmpty() ||
+                expectedBytes <= 0 || !QFileInfo(path).isFile() || QFileInfo(path).size() != expectedBytes) {
             release();
             report_(QStringLiteral("Pripremljeni FCStd nije dostupan"));
             return;
@@ -150,10 +164,7 @@ public:
                      std::function<void(const QString&)> report)
         : QObject(shell), shell_(shell), openSelect_(openSelect), openAction_(openAction),
           python_(std::move(python)), report_(std::move(report)), poll_(this) {
-        struct Command { const char* name; bool saveAs; bool copyOnly; };
-        for (const auto command : {Command{"Std_Save", false, false},
-                                   Command{"Std_SaveAs", true, false},
-                                   Command{"Std_SaveCopy", true, true}}) {
+        for (const auto command : drnasSaveCommands) {
             auto* target = new QAction(this);
             QObject::connect(target, &QAction::triggered, this, [this, command] { start(command.saveAs, command.copyOnly); });
             new DrnasDocumentActionRouter(cad, target, [command](int count) {
