@@ -1,0 +1,247 @@
+name: Publish validated DRNAS FreeCAD 0.3.6-alpha prerelease
+
+on:
+  push:
+    branches: [feature/full-freecad-android]
+    paths:
+      - '.github/workflows/freecad-validated-prerelease-036.yml'
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: drnas-freecad-validated-prerelease-0-3-6-alpha
+  cancel-in-progress: false
+
+env:
+  TAG: v0.3.6-alpha
+  PACKAGE_SOURCE_SHA: cd8fc3febeae9b2c458d724b807916b99bc55777
+  NATIVE_SOURCE_SHA: 0674f197dda4b8bffd095550022bab958de3f162
+  PACKAGE_RUN: '51046397791'
+  PACKAGE_ATTEMPT: '1'
+  PACKAGE_JOB: '157607160842'
+  ARTIFACT_ID: '17542541586'
+  ARTIFACT_BYTES: '509451818'
+  APK_BYTES: '509260667'
+  APK_SHA: 025282d436f81ada68c0b11dacb666911cea3e7541f808182f4850d19e20b432
+  SAVE_SOURCE_SHA256: 85724f9f3afe303edac2f1d7c2d5f60ac8b1b4981cabf3e98eb3ec9c5c68017b
+  ARTIFACT_SHA: 6023688b7c23f22bf738f03e69155b10645593a12440a28ac700f4786ab89c1c
+  NATIVE_RUN: '51029601015'
+  NATIVE_ATTEMPT: '1'
+  NATIVE_ARTIFACT_ID: '17537135388'
+  NATIVE_ARTIFACT_SHA: ead651a64afac36c928ab1379e5a5bc9477144543b80d859e604723f3d4d7730
+  CERT_SHA: 96a794688fcb0d5ad48118ac75485a7b4654dde980e69bdb310a00d01a8a9f14
+  ORIGINAL_APK: DRNAS-FreeCAD-GuiNative-QtActivity-ARM64-SafeMode-debug.apk
+  RELEASE_APK: DRNAS-FreeCAD-0.3.6-alpha-ARM64.apk
+
+jobs:
+  publish:
+    if: github.repository == 'Frane12/DRNAS-Native-FreeCAD' && github.ref == 'refs/heads/feature/full-freecad-android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require immutable successful package and native build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-validation"
+          work="$RUNNER_TEMP/release-validation"
+          for run in "$PACKAGE_RUN" "$NATIVE_RUN"; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$work/run-$run.json"
+            expected_sha="$PACKAGE_SOURCE_SHA"
+            expected_attempt="$PACKAGE_ATTEMPT"
+            if [[ "$run" == "$NATIVE_RUN" ]]; then
+              expected_sha="$NATIVE_SOURCE_SHA"
+              expected_attempt="$NATIVE_ATTEMPT"
+            fi
+            jq -e --arg sha "$expected_sha" --arg repo "$GITHUB_REPOSITORY" --argjson attempt "$expected_attempt" '
+              .status == "completed" and .conclusion == "success" and
+              .head_sha == $sha and .head_branch == "feature/full-freecad-android" and
+              .head_repository.full_name == $repo and .run_attempt == $attempt' "$work/run-$run.json" >/dev/null
+          done
+          jq -e '.path == ".github/workflows/freecadgui-qtactivity-native-apk.yml"' "$work/run-$PACKAGE_RUN.json" >/dev/null
+          jq -e '.path == ".github/workflows/upstream-freecadgui-full-android.yml"' "$work/run-$NATIVE_RUN.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN/attempts/$PACKAGE_ATTEMPT/jobs" |
+            jq -e --argjson job "$PACKAGE_JOB" '.jobs | any(.id == $job and .conclusion == "success" and .name == "package-real-gui")' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" > "$work/package-artifact.json"
+          jq -e --arg sha "$PACKAGE_SOURCE_SHA" --arg digest "sha256:$ARTIFACT_SHA" --argjson size "$ARTIFACT_BYTES" --argjson run "$PACKAGE_RUN" --arg name "DRNAS-FreeCADGui-Real-Native-APK-$PACKAGE_RUN-$PACKAGE_ATTEMPT" '
+            .expired == false and .name == $name and .size_in_bytes == $size and .digest == $digest and
+            .workflow_run.id == $run and .workflow_run.head_sha == $sha and
+            .workflow_run.head_branch == "feature/full-freecad-android"' "$work/package-artifact.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$NATIVE_ARTIFACT_ID" > "$work/native-artifact.json"
+          jq -e --arg sha "$NATIVE_SOURCE_SHA" --arg digest "sha256:$NATIVE_ARTIFACT_SHA" --argjson run "$NATIVE_RUN" --arg name "DRNAS-Actual-Upstream-FreeCADGui-ARM64-$NATIVE_RUN-$NATIVE_ATTEMPT" '
+            .expired == false and .name == $name and .digest == $digest and
+            .workflow_run.id == $run and .workflow_run.head_sha == $sha and
+            .workflow_run.head_branch == "feature/full-freecad-android"' "$work/native-artifact.json" >/dev/null
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$PACKAGE_JOB/logs" > "$work/package-job.log"
+          grep -Fq "Packaging commit: $GITHUB_REPOSITORY@$PACKAGE_SOURCE_SHA; upstream binary source: $NATIVE_SOURCE_SHA; successful upstream workflow run: $NATIVE_RUN / attempt $NATIVE_ATTEMPT" "$work/package-job.log"
+          echo "PASS: exact source, native run/attempt, package run/attempt and artifact metadata verified"
+
+      - name: Download exact artifact ZIP and verify immutable digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/release-validation"
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$work/package.zip"
+          # The API metadata and downloaded bytes must both agree; never re-sign.
+          test "$(stat -c %s "$work/package.zip")" = "$ARTIFACT_BYTES"
+          printf '%s  %s\n' "$ARTIFACT_SHA" "$work/package.zip" | sha256sum --check --strict
+          export WORK="$work"
+          python3 - <<'PY'
+          import hashlib, os, re, shutil
+          from pathlib import Path
+          from zipfile import ZipFile
+          work=Path(os.environ["WORK"])
+          original=os.environ["ORIGINAL_APK"]
+          names=(original, "APK-SHA256SUMS.txt", "upgrade-signing-status.txt")
+          with ZipFile(work/"package.zip") as z:
+              for name in names:
+                  # Only exact top-level regular file entries from the pinned ZIP.
+                  matches=[i for i in z.infolist() if i.filename == name and not i.is_dir()]
+                  if len(matches) != 1:
+                      raise SystemExit(f"Missing/ambiguous artifact entry: {name}")
+                  with z.open(matches[0]) as src, open(work/name,"wb") as dst:
+                      shutil.copyfileobj(src,dst)
+          receipt=(work/"upgrade-signing-status.txt").read_text()
+          expected=("NEW_RELEASE_CERTIFICATE_MATCH\nNOT_AN_UPDATE_TO_0.3.3\n"
+                    "package=org.drnas.freecad.integrated\n"
+                    f"certificate_sha256={os.environ['CERT_SHA']}\n")
+          if receipt != expected:
+              raise SystemExit("Incorrect or diagnostic-only signing receipt")
+          checks=(work/"APK-SHA256SUMS.txt").read_text().splitlines()
+          pattern=re.compile(r"^([0-9a-f]{64}) [ *]"+re.escape(original)+r"$")
+          entries=[m.group(1) for row in checks if (m:=pattern.fullmatch(row))]
+          if len(entries)!=1:
+              raise SystemExit("Exact source APK checksum missing or ambiguous")
+          with open(work/original,"rb") as f:
+              actual=hashlib.file_digest(f,"sha256").hexdigest()
+          if actual!=entries[0] or actual!=os.environ["APK_SHA"] or (work/original).stat().st_size!=int(os.environ["APK_BYTES"]):
+              raise SystemExit("Source APK SHA256/size mismatch")
+          (work/"verified-apk.sha256").write_text(actual+"\n")
+          print("PASS: verified signing receipt and original signed APK checksum",actual)
+          PY
+
+      - name: Independently verify signed APK package, ARM64 ABI and native app contents
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/release-validation"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/aapt" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          fi
+          apk="$work/$ORIGINAL_APK"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$work/apk-certs.txt"
+          cert="$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' "$work/apk-certs.txt")"
+          test "$cert" = "$CERT_SHA"
+          "$tools/aapt" dump badging "$apk" > "$work/badging.txt"
+          grep -E "^package: name='org\.drnas\.freecad\.integrated' versionCode='9' versionName='0\.3\.6-alpha'( |$)" "$work/badging.txt"
+          grep -Fx "native-code: 'arm64-v8a'" "$work/badging.txt"
+          export APK="$apk"
+          python3 - <<'PY'
+          import os, struct, hashlib
+          from zipfile import ZipFile
+          with ZipFile(os.environ["APK"]) as z:
+              files=z.namelist()
+              save_path="assets/drnas/freecad/lib/drnas_android_save.py"
+              if files.count(save_path)!=1 or hashlib.sha256(z.read(save_path)).hexdigest()!=os.environ["SAVE_SOURCE_SHA256"]:
+                  raise SystemExit("Packaged Save observer differs from the exact validated source")
+              compile(z.read(save_path),save_path,"exec")
+              dexes=[name for name in files if name.startswith("classes") and name.endswith(".dex")]
+              if not dexes:
+                  raise SystemExit("Missing Android DEX bytecode")
+              for clazz in ("AndroidDocumentBridge", "DocumentPickerActivity", "AndroidSaveBridge", "DocumentSaveActivity", "FcstdTransfer"):
+                  signature=("Lorg/drnas/freecad/bootstrap/"+clazz+";").encode()
+                  if not any(signature in z.read(name) for name in dexes):
+                      raise SystemExit(f"Missing Android SAF document import/save bridge: {clazz}")
+              required=["libFreeCADGui.so","libFreeCADBase.so","libFreeCADApp.so",
+                        "libCoin.so","libGL.so","libGLU.so","libTKBO.so","libTKBRep.so",
+                        "Part.so","PartGui.so","Sketcher.so","SketcherGui.so",
+                        "_PartDesign.so","PartDesignGui.so","Measure.so","MeasureGui.so",
+                        "libQt6Core_arm64-v8a.so","libQt6Widgets_arm64-v8a.so"]
+              for name in required:
+                  p="lib/arm64-v8a/"+name
+                  if files.count(p)!=1:
+                      raise SystemExit(f"Missing/ambiguous native library {p}")
+                  with z.open(p) as f: header=f.read(64)
+                  if header[:6]!=b"\x7fELF\x02\x01" or struct.unpack_from("<H",header,18)[0]!=183 or struct.unpack_from("<H",header,16)[0]!=3:
+                      raise SystemExit(f"Not a little-endian AArch64 ELF64 DYN: {p}")
+              if any(p.startswith("lib/") and p.endswith(".so") and not p.startswith("lib/arm64-v8a/") for p in files):
+                  raise SystemExit("Unexpected non-ARM64 native library")
+              native=[p for p in files if p.startswith("lib/arm64-v8a/") and p.endswith(".so")]
+              if len(native)!=115:
+                  raise SystemExit("Unexpected native library count")
+              for p in native:
+                  with z.open(p) as f: header=f.read(64)
+                  if header[:6]!=b"\x7fELF\x02\x01" or struct.unpack_from("<H",header,18)[0]!=183 or struct.unpack_from("<H",header,16)[0]!=3:
+                      raise SystemExit(f"Incorrect native ABI: {p}")
+              for p in ("assets/drnas/freecad/Mod/Sketcher/InitGui.py",
+                        "assets/drnas/freecad/Mod/PartDesign/InitGui.py",
+                        "assets/drnas/freecad/Mod/PySide6/QtCore.abi3.so",
+                        "assets/drnas/freecad/Mod/PySide6/QtWidgets.abi3.so",
+                        "assets/drnas/freecad/lib/drnas_native_workflow.py"):
+                  if p not in files: raise SystemExit(f"Missing {p}")
+          print("PASS: original FreeCAD native AArch64 GUI, workbenches, OCCT, Coin3D and Qt verified")
+          PY
+          mkdir -p "$work/release"
+          cp "$apk" "$work/release/$RELEASE_APK"
+          (cd "$work/release" && sha256sum "$RELEASE_APK" > SHA256SUMS.txt)
+          test "$(cut -d' ' -f1 "$work/release/SHA256SUMS.txt")" = "$(cat "$work/verified-apk.sha256")"
+          echo "PASS: release APK is byte-identical to original signed APK"
+
+      - name: Create immutable tag and explicitly labelled non-latest prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/release-validation"
+          # Fail closed on existing refs/releases or API/network errors.
+          require_absent() {
+            local endpoint="$1"
+            if gh api "$endpoint" > "$work/existing.json" 2> "$work/api-error.txt"; then
+              echo "::error::Existing release or tag; refusing to replace it"
+              exit 1
+            fi
+            grep -Fq 'HTTP 404' "$work/api-error.txt" || {
+              echo "::error::Could not reliably prove tag/release absent"
+              exit 1
+            }
+          }
+          require_absent "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
+          require_absent "repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$PACKAGE_SOURCE_SHA" |
+            jq -e --arg sha "$PACKAGE_SOURCE_SHA" '.sha == $sha' >/dev/null
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$PACKAGE_SOURCE_SHA" |
+            jq -e --arg sha "$PACKAGE_SOURCE_SHA" --arg ref "refs/tags/$TAG" '.ref == $ref and .object.type == "commit" and .object.sha == $sha' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" |
+            jq -e --arg sha "$PACKAGE_SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+          actual="$(cat "$work/verified-apk.sha256")"
+          cat > "$work/notes.md" <<NOTES
+          ## Android ARM64 evaluation prerelease
+
+          Native FreeCAD 0.3.6-alpha (versionCode 9, package org.drnas.freecad.integrated).
+          This is an independent Android port, not an official FreeCAD release.
+
+          **Validation scope:** the original APK passed native ARM64 compilation, packaging, certificate verification, native dependency and workbench presence checks, SHA-256 integrity verification and the presence of the Java SAF import/save bridges. This hotfix removes unsafe native document-proxy dereferences from the Android save observer during FCStd restore, preserving conservative dirty-state tracking and the original FreeCAD save/open methods. Host tests and native desktop save/close/new/open sequences passed. Prior BIM/Draft dependency and deferred native Measure fixes are retained. Native TechDraw/IFC operations still require genuine dependencies that are not bundled. This prerelease is an evaluation build. It has not been validated on a physical Android device; no claim of complete Sketcher/Part Design runtime functionality is made.
+
+          **Update:** this APK uses the same permanent signing certificate and package identifier as 0.3.5-alpha, with increased versionCode 9. It is intended for installation over 0.3.5-alpha without uninstalling; back up models and settings first. The older 0.3.3 signer remains incompatible with this lineage. No automatic uninstall; physical-device installation and runtime validation remain pending.
+
+          - APK SHA-256: $actual
+          - Release signing certificate SHA-256: $CERT_SHA
+          - [Exact source commit](https://github.com/$GITHUB_REPOSITORY/tree/$PACKAGE_SOURCE_SHA)
+          - [Source archive](https://github.com/$GITHUB_REPOSITORY/archive/$PACKAGE_SOURCE_SHA.zip)
+          - [Exact reused native source](https://github.com/$GITHUB_REPOSITORY/tree/$NATIVE_SOURCE_SHA)
+          - [Native compile](https://github.com/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN)
+          - [APK packaging](https://github.com/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN)
+          NOTES
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false             --title "DRNAS FreeCAD 0.3.6-alpha (Android ARM64 evaluation)" --notes-file "$work/notes.md"             "$work/release/$RELEASE_APK" "$work/release/SHA256SUMS.txt"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets,url |
+            jq -e --arg tag "$TAG" --arg apk "$RELEASE_APK" '.tagName == $tag and (.isDraft|not) and .isPrerelease and ([.assets[].name]|sort) == ([$apk,"SHA256SUMS.txt"]|sort)'
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" |
+            jq -e --arg sha "$PACKAGE_SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+          echo "Published verified prerelease: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
+
+
+
