@@ -36,38 +36,538 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  upstream-freecadgui:
-    # Restore packaging reuses the phone-tested native artifact; no recompilation.
+  yaml-android:
     if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[restore-working]')
-    name: Compile REAL upstream FreeCADGui, FreeCADApp, FreeCADBase Android arm64
+    name: Cross-compile verified yaml-cpp 0.8 for Android ARM64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install real Android build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build git binutils file ccache
+          mkdir -p out/full-freecad
+          if [[ ! -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          fi
+      - name: Restore cached Android yaml-cpp library
+        id: yamlcache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/full-deps/yaml-cpp
+          key: drnas-yaml-cpp-0.8.0-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-yaml-android.sh') }}
+      - name: Cross-compile yaml-cpp for Android/Bionic
+        if: steps.yamlcache.outputs.cache-hit != 'true'
+        run: bash full-port/bootstrap-yaml-android.sh
+      - name: Validate Android yaml-cpp package and ELF
+        id: verify
+        run: |
+          set -euo pipefail
+          test -d out/full-deps/yaml-cpp/lib/cmake/yaml-cpp
+          lib="$(find out/full-deps/yaml-cpp/lib -maxdepth 1 -type f -name 'libyaml-cpp.so*' | head -1)"
+          test -n "$lib"
+          readelf -h "$lib" | grep -q 'Machine:.*AArch64'
+          readelf -h "$lib" | grep -q 'Type:.*DYN'
+          ! readelf -d "$lib" | grep -Eq 'libc\\.so\\.6|ld-linux'
+          echo 'Validated true AArch64 Android yaml-cpp library'
+      - name: Save yaml-cpp Android library after verified build
+        if: steps.yamlcache.outputs.cache-hit != 'true' && steps.verify.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: out/full-deps/yaml-cpp
+          key: drnas-yaml-cpp-0.8.0-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-yaml-android.sh') }}
+      - name: Upload yaml-cpp build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drnas-yaml-android-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/full-freecad/yaml*
+          if-no-files-found: warn
+      - name: Archive verified yaml SDK for same-run cache eviction recovery
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-transfer
+          tar --zstd -cf sdk-transfer/yaml.tar.zst -C "$GITHUB_WORKSPACE" out/full-deps/yaml-cpp
+          (cd sdk-transfer && sha256sum yaml.tar.zst > yaml.sha256)
+          printf '%s\n%s\n%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > sdk-transfer/yaml.provenance
+      - name: Transfer verified SDK without changing symlinks or executability
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-yaml-${{ github.run_id }}
+          path: sdk-transfer/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
+
+  icu-android:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[restore-working]')
+    name: Build ICU uc/i18n/data with Linux generators and Android ARM64 binaries
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
-          # Build only the experimental branch code, not a merged production GUI.
-          # The PR event still grants read-only access to the base branch's caches.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Verify read-only native registration diagnostics
-        run: python3 -m unittest discover -s tests -p 'test_native_type_shiboken_diagnostics.py' -v
-
-      - name: Python host tools matching FreeCAD embedded ABI
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.14.8'
-      - name: Install build tools, not host ELF target dependencies
+      - name: Install ICU build tools and Android NDK
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build git python3 ccache binutils file curl libeigen3-dev \
-            libexpat1-dev
-          python3 -m pip install --disable-pip-version-check pybind11==3.0.1
-          mkdir -p "$CCACHE_DIR" out/upstream-freecad-gui
+          sudo apt-get install -y --no-install-recommends git build-essential python3 autoconf pkg-config binutils file
+          mkdir -p out/full-freecad
           if [[ ! -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
           fi
+      - name: Restore verified Android ICU 75.1 SDK
+        id: icucache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/full-deps/icu
+          key: drnas-icu75-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-icu-android.sh') }}
+      - name: Build host data generators and Android ICU libraries
+        if: steps.icucache.outputs.cache-hit != 'true'
+        run: bash full-port/bootstrap-icu-android.sh
+      - name: Verify Android ICU shared libraries
+        id: verify
+        run: |
+          set -euo pipefail
+          for name in icuuc icui18n icudata; do
+            lib="$(find out/full-deps/icu/lib -maxdepth 1 -type f -name "lib${name}.so.*" -print -quit)"
+            test -n "$lib"
+            readelf -h "$lib" | grep -q 'Machine:.*AArch64'
+            readelf -h "$lib" | grep -q 'Type:.*DYN'
+            ! readelf -d "$lib" | grep -Eq 'libc\\.so\\.6|ld-linux'
+          done
+          echo 'PASS: ICU uc+i18n+data verified Android AArch64'
+      - name: Cache real ICU binaries only after verification
+        if: steps.icucache.outputs.cache-hit != 'true' && steps.verify.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: out/full-deps/icu
+          key: drnas-icu75-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-icu-android.sh') }}
+      - name: Upload ICU cross compile diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drnas-icu-android-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/full-freecad/icu*
+          if-no-files-found: warn
+      - name: Archive verified icu SDK for same-run cache eviction recovery
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-transfer
+          tar --zstd -cf sdk-transfer/icu.tar.zst -C "$GITHUB_WORKSPACE" out/full-deps/icu
+          (cd sdk-transfer && sha256sum icu.tar.zst > icu.sha256)
+          printf '%s\n%s\n%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > sdk-transfer/icu.provenance
+      - name: Transfer verified SDK without changing symlinks or executability
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-icu-${{ github.run_id }}
+          path: sdk-transfer/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
 
+  python-android:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[restore-working]')
+    name: Verify official CPython 3.14.8 Android embeddable SDK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install Android NDK and verify toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils file curl
+          mkdir -p out/full-freecad
+          if [[ ! -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          fi
+      - name: Restore verified official Android Python 3.14 SDK
+        id: pycache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/full-deps/python
+          key: drnas-python-3.14.8-official-android-arm64-v1-${{ hashFiles('full-port/bootstrap-python-android.sh') }}
+      - name: Acquire and NDK-link official Python Android embeddable libraries
+        if: steps.pycache.outputs.cache-hit != 'true'
+        run: bash full-port/bootstrap-python-android.sh
+      - name: Verify Android CPython SDK ELF on cached or new build
+        id: verify
+        run: |
+          set -euo pipefail
+          test -f out/full-deps/python/include/python3.14/Python.h
+          lib="$(find out/full-deps/python/lib -maxdepth 2 -name 'libpython3.14.so*' -print -quit)"
+          test -n "$lib"
+          readelf -h "$lib" | grep -q 'Machine:.*AArch64'
+          readelf -h "$lib" | grep -q 'Type:.*DYN'
+          ! readelf -d "$lib" | grep -Eq 'libc\\.so\\.6|ld-linux'
+      - name: Save verified Python Android SDK
+        if: steps.pycache.outputs.cache-hit != 'true' && steps.verify.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: out/full-deps/python
+          key: drnas-python-3.14.8-official-android-arm64-v1-${{ hashFiles('full-port/bootstrap-python-android.sh') }}
+      - name: Upload Python SDK origin, checksum and ELF audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drnas-python-android-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/full-freecad/python*
+          if-no-files-found: warn
+      - name: Archive verified python SDK for same-run cache eviction recovery
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-transfer
+          tar --zstd -cf sdk-transfer/python.tar.zst -C "$GITHUB_WORKSPACE" out/full-deps/python
+          (cd sdk-transfer && sha256sum python.tar.zst > python.sha256)
+          printf '%s\n%s\n%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > sdk-transfer/python.provenance
+      - name: Transfer verified SDK without changing symlinks or executability
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-python-${{ github.run_id }}
+          path: sdk-transfer/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
+
+  xerces-android:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[restore-working]')
+    name: Build real Xerces-C 3.2.5 for Android AArch64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    needs: icu-android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Prepare Android Xerces build and NDK
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build git ccache binutils file
+          mkdir -p out/full-freecad
+          if [[ ! -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          fi
+      - name: Restore verified ICU Android cache
+        id: icu
+        uses: actions/cache/restore@v4
+        with:
+          path: out/full-deps/icu
+          key: drnas-icu75-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-icu-android.sh') }}
+      - name: Recover verified icu SDK from this run if exact cache unavailable
+        if: steps.icu.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-icu-${{ github.run_id }}
+          path: sdk-transfer/icu
+      - name: Verify and extract transferred icu SDK
+        if: steps.icu.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/icu/icu.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "$(git rev-parse HEAD)" && "${provenance[1]}" == "$GITHUB_RUN_ID" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "$GITHUB_RUN_ATTEMPT" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/icu && sha256sum -c icu.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/icu/icu.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/icu
+      - name: Demand Android ICU before compiling Xerces
+        run: |
+          test -f out/full-deps/icu/lib/libicuuc.so
+      - name: Restore already built Android Xerces-C
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/full-deps/xerces-c
+          key: drnas-xerces325-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-xerces-android.sh') }}
+      - name: Cross-compile real Xerces-C for Android/Bionic
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash full-port/bootstrap-xerces-android.sh
+      - name: Audit native Android AArch64 Xerces-C
+        id: verify
+        run: |
+          set -euo pipefail
+          test -f out/full-deps/xerces-c/include/xercesc/util/XercesVersion.hpp
+          lib="$(find out/full-deps/xerces-c/lib -maxdepth 1 -type f -name 'libxerces-c*.so*' -print -quit)"
+          test -n "$lib"
+          readelf -h "$lib" | grep -q 'Machine:.*AArch64'
+          readelf -h "$lib" | grep -q 'Type:.*DYN'
+          ! readelf -d "$lib" | grep -Eq 'libc\\.so\\.6|ld-linux'
+      - name: Save verified Xerces-C Android SDK
+        if: steps.cache.outputs.cache-hit != 'true' && steps.verify.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: out/full-deps/xerces-c
+          key: drnas-xerces325-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-xerces-android.sh') }}
+      - name: Save build logs, including on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drnas-xerces-android-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/full-freecad/xerces*
+          if-no-files-found: warn
+      - name: Archive verified xerces SDK for same-run cache eviction recovery
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-transfer
+          tar --zstd -cf sdk-transfer/xerces.tar.zst -C "$GITHUB_WORKSPACE" out/full-deps/xerces-c
+          (cd sdk-transfer && sha256sum xerces.tar.zst > xerces.sha256)
+          printf '%s\n%s\n%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > sdk-transfer/xerces.provenance
+      - name: Transfer verified SDK without changing symlinks or executability
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-xerces-${{ github.run_id }}
+          path: sdk-transfer/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
+
+  boost-android:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[restore-working]')
+    name: Recover independently verified Android Boost 1.88
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install Android and Boost build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build ccache binutils file curl
+          mkdir -p "$CCACHE_DIR"
+          if [[ ! -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          fi
+      - name: Restore exact verified Boost cache
+        id: boost
+        uses: actions/cache/restore@v4
+        with:
+          path: out/full-deps/boost
+          key: drnas-boost188-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-boost-android.sh') }}
+      - name: Cross-compile original pinned Boost
+        if: steps.boost.outputs.cache-hit != 'true'
+        run: bash full-port/bootstrap-boost-android.sh
+      - name: Audit Boost target libraries and required header
+        run: |
+          set -euo pipefail
+          test -f out/full-deps/boost/include/boost/bimap.hpp
+          test -f out/full-deps/boost/lib/cmake/boost_regex-1.88.0/boost_regex-config.cmake
+          for name in program_options thread date_time; do
+            lib="$(find out/full-deps/boost/lib -maxdepth 1 -type f -name "libboost_${name}.so*" -print -quit)"
+            test -n "$lib"
+            readelf -h "$lib" | grep -q 'Machine:.*AArch64'
+            ! readelf -d "$lib" | grep -Eq 'libc\.so\.6|ld-linux|libstdc\+\+\.so\.6'
+          done
+      - name: Save verified Boost cache
+        if: steps.boost.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/full-deps/boost
+          key: drnas-boost188-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-boost-android.sh') }}
+      - name: Archive verified boost SDK for same-run cache eviction recovery
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-transfer
+          tar --zstd -cf sdk-transfer/boost.tar.zst -C "$GITHUB_WORKSPACE" out/full-deps/boost
+          (cd sdk-transfer && sha256sum boost.tar.zst > boost.sha256)
+          printf '%s\n%s\n%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > sdk-transfer/boost.provenance
+      - name: Transfer verified SDK without changing symlinks or executability
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-boost-${{ github.run_id }}
+          path: sdk-transfer/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
+
+  host-icu:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[restore-working]')
+    name: Recover genuine ICU73 host runtime for Qt tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install host ICU build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl binutils file
+      - name: Restore exact host ICU cache
+        id: host_icu
+        uses: actions/cache/restore@v4
+        with:
+          path: out/full-gui/host-icu73
+          key: drnas-qt-host-icu73-v1-${{ hashFiles('full-gui/bootstrap-icu73-host.sh') }}
+      - name: Compile authentic host ICU73 only if missing
+        if: steps.host_icu.outputs.cache-hit != 'true'
+        run: bash full-gui/bootstrap-icu73-host.sh
+      - name: Verify genuine host ICU libraries
+        run: |
+          set -euo pipefail
+          for name in icui18n icuuc icudata; do
+            test -f "out/full-gui/host-icu73/lib/lib$name.so.73"
+            readelf -h "out/full-gui/host-icu73/lib/lib$name.so.73" | grep -Eq 'Machine:.*Advanced Micro Devices X86-64'
+          done
+      - name: Save verified host ICU runtime
+        if: steps.host_icu.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/full-gui/host-icu73
+          key: drnas-qt-host-icu73-v1-${{ hashFiles('full-gui/bootstrap-icu73-host.sh') }}
+      - name: Archive verified host-icu SDK for same-run cache eviction recovery
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-transfer
+          tar --zstd -cf sdk-transfer/host-icu.tar.zst -C "$GITHUB_WORKSPACE" out/full-gui/host-icu73
+          (cd sdk-transfer && sha256sum host-icu.tar.zst > host-icu.sha256)
+          printf '%s\n%s\n%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > sdk-transfer/host-icu.provenance
+      - name: Transfer verified SDK without changing symlinks or executability
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-host-icu-${{ github.run_id }}
+          path: sdk-transfer/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
+
+  qt-gui:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[restore-working]')
+    name: Cross-link real Qt6 Widgets and OpenGLWidgets for Android arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    needs: host-icu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install Android GUI compiler prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3-venv p7zip-full binutils file curl zstd
+          if [[ ! -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          fi
+          mkdir -p out/full-gui
+      - name: Restore verified host ICU runtime for Qt tools
+        id: host_icu
+        uses: actions/cache/restore@v4
+        with:
+          path: out/full-gui/host-icu73
+          key: drnas-qt-host-icu73-v1-${{ hashFiles('full-gui/bootstrap-icu73-host.sh') }}
+      - name: Recover verified host-icu SDK from this run if exact cache unavailable
+        if: steps.host_icu.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-host-icu-${{ github.run_id }}
+          path: sdk-transfer/host-icu
+      - name: Verify and extract transferred host-icu SDK
+        if: steps.host_icu.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/host-icu/host-icu.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "$(git rev-parse HEAD)" && "${provenance[1]}" == "$GITHUB_RUN_ID" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "$GITHUB_RUN_ATTEMPT" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/host-icu && sha256sum -c host-icu.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/host-icu/host-icu.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/host-icu
+      - name: Set authentic host ICU runtime for Qt tools
+        run: |
+          test -f out/full-gui/host-icu73/lib/libicui18n.so.73
+          echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/out/full-gui/host-icu73/lib" >> "$GITHUB_ENV"
+      - name: Restore previously verified Qt GUI SDK
+        uses: actions/cache/restore@v4
+        id: gui
+        with:
+          path: out/full-deps/qt
+          key: drnas-qt-gui-6.8.3-arm64-v1-${{ hashFiles('full-gui/bootstrap-qt-gui-android.sh', 'full-port/bootstrap-qt.sh', 'full-port/verify-qt-android.sh') }}
+      - name: Restore existing Qt6 Android base/tools SDK when GUI cache absent
+        if: steps.gui.outputs.cache-hit != 'true'
+        id: base
+        uses: actions/cache/restore@v4
+        with:
+          path: out/full-deps/qt
+          key: drnas-qt6-android-arm64-v6.8.3-host-linux-qtbase-v1-${{ hashFiles('full-port/verify-qt-android.sh', 'full-port/bootstrap-qt.sh') }}
+      - name: Recover official Android and host Qt base if both caches are missing
+        if: steps.gui.outputs.cache-hit != 'true' && steps.base.outputs.cache-hit != 'true'
+        run: bash full-port/bootstrap-qt.sh
+      - name: Require actual verified Android Qt base rather than host ABI
+        run: |
+          test -f out/full-deps/qt/$QT_VERSION/android_arm64_v8a/lib/cmake/Qt6Core/Qt6CoreConfig.cmake
+          test -f out/full-deps/qt/$QT_VERSION/android_arm64_v8a/lib/cmake/Qt6Widgets/Qt6WidgetsConfig.cmake
+          test -f out/full-deps/qt/$QT_VERSION/gcc_64/bin/qmake6
+      - name: Add QtSvg and cross-compile a functional Qt Widgets/CAD GUI shell
+        id: gui_compile
+        run: bash full-gui/bootstrap-qt-gui-android.sh
+      - name: Save verified Qt GUI Android SDK including QtSvg
+        if: steps.gui.outputs.cache-hit != 'true' && steps.gui_compile.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: out/full-deps/qt
+          key: drnas-qt-gui-6.8.3-arm64-v1-${{ hashFiles('full-gui/bootstrap-qt-gui-android.sh', 'full-port/bootstrap-qt.sh', 'full-port/verify-qt-android.sh') }}
+      - name: Preserve real Qt Android GUI .so and error logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DRNAS-Real-FreeCAD-Qt-GUI-Phase1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/full-gui/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Archive verified qt SDK for same-run cache eviction recovery
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-transfer
+          tar --zstd -cf sdk-transfer/qt.tar.zst -C "$GITHUB_WORKSPACE" out/full-deps/qt
+          (cd sdk-transfer && sha256sum qt.tar.zst > qt.sha256)
+          printf '%s\n%s\n%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > sdk-transfer/qt.provenance
+      - name: Transfer verified SDK without changing symlinks or executability
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-qt-${{ github.run_id }}
+          path: sdk-transfer/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
+
+  occt-android:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[restore-working]')
+    name: Preserve and verify full OCCT SDK before other cache writes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install original OCCT cross-build prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build git python3 ccache binutils file curl libeigen3-dev
+          if [[ ! -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          fi
       # Previous SDK compiled only geometry. Part imports STEP/IGES/OCAF and
       # requires Interface_Static.hxx and the corresponding OCCT toolkits.
       - name: Restore extended Android OCCT CAD SDK (geometry + DataExchange + OCAF)
@@ -116,71 +616,270 @@ jobs:
         with:
           path: out/occt-android
           key: occt-fullcad-android-arm64-V7_9_3-ndk27.2-api26-v1-${{ hashFiles('scripts/build-occt-android.sh', 'scripts/verify-android-elf.sh') }}
+      - name: Archive verified occt SDK for same-run cache eviction recovery
+        run: |
+          set -euo pipefail
+          mkdir -p sdk-transfer
+          tar --zstd -cf sdk-transfer/occt.tar.zst -C "$GITHUB_WORKSPACE" out/occt-android
+          (cd sdk-transfer && sha256sum occt.tar.zst > occt.sha256)
+          printf '%s\n%s\n%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > sdk-transfer/occt.provenance
+      - name: Transfer verified SDK without changing symlinks or executability
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-occt-${{ github.run_id }}
+          path: sdk-transfer/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
+
+  upstream-freecadgui:
+    # Restore packaging reuses the phone-tested native artifact; no recompilation.
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[restore-working]')
+    name: Compile REAL upstream FreeCADGui, FreeCADApp, FreeCADBase Android arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    needs: [occt-android, qt-gui, yaml-android, icu-android, python-android, xerces-android, boost-android, host-icu]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Build only the experimental branch code, not a merged production GUI.
+          # The PR event still grants read-only access to the base branch's caches.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify read-only native registration diagnostics
+        run: python3 -m unittest discover -s tests -p 'test_native_type_shiboken_diagnostics.py' -v
+
+      - name: Python host tools matching FreeCAD embedded ABI
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.8'
+      - name: Install build tools, not host ELF target dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build git python3 ccache binutils file curl libeigen3-dev \
+            libexpat1-dev
+          python3 -m pip install --disable-pip-version-check pybind11==3.0.1
+          mkdir -p "$CCACHE_DIR" out/upstream-freecad-gui
+          if [[ ! -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          fi
+
+      - name: Restore extended Android OCCT CAD SDK (geometry + DataExchange + OCAF)
+        id: occt
+        uses: actions/cache/restore@v4
+        with:
+          path: out/occt-android
+          key: occt-fullcad-android-arm64-V7_9_3-ndk27.2-api26-v1-${{ hashFiles('scripts/build-occt-android.sh', 'scripts/verify-android-elf.sh') }}
+      - name: Recover verified occt SDK from this run if exact cache unavailable
+        if: steps.occt.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-occt-${{ github.run_id }}
+          path: sdk-transfer/occt
+      - name: Verify and extract transferred occt SDK
+        if: steps.occt.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/occt/occt.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "$(git rev-parse HEAD)" && "${provenance[1]}" == "$GITHUB_RUN_ID" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "$GITHUB_RUN_ATTEMPT" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/occt && sha256sum -c occt.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/occt/occt.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/occt
+      - name: Verify full native OCCT SDK before FreeCAD compilation
+        run: |
+          set -euo pipefail
+          for file in Interface_Static.hxx STEPControl_Reader.hxx IGESControl_Reader.hxx TDF_Label.hxx; do
+            test -s "out/occt-android/include/opencascade/$file" || { echo "::error::Missing OCCT $file"; exit 1; }
+          done
+          for lib in TKXSBase TKDESTEP TKDEIGES TKLCAF TKCAF; do
+            test -s "out/occt-android/lib/lib${lib}.so" || { echo "::error::Missing OCCT lib${lib}.so"; exit 1; }
+          done
+          bash scripts/verify-android-elf.sh "$GITHUB_WORKSPACE/out/occt-android"
       - name: Restore compiled Qt 6 Android GUI SDK / QtSvg / host Qt tools
         id: qt
         uses: actions/cache/restore@v4
         with:
           path: out/full-deps/qt
           key: drnas-qt-gui-6.8.3-arm64-v1-${{ hashFiles('full-gui/bootstrap-qt-gui-android.sh', 'full-port/bootstrap-qt.sh', 'full-port/verify-qt-android.sh') }}
+      - name: Recover verified qt SDK from this run if exact cache unavailable
+        if: steps.qt.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-qt-${{ github.run_id }}
+          path: sdk-transfer/qt
+      - name: Verify and extract transferred qt SDK
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/qt/qt.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "$(git rev-parse HEAD)" && "${provenance[1]}" == "$GITHUB_RUN_ID" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "$GITHUB_RUN_ATTEMPT" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/qt && sha256sum -c qt.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/qt/qt.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/qt
       - name: Restore Android yaml-cpp
         id: yaml
         uses: actions/cache/restore@v4
         with:
           path: out/full-deps/yaml-cpp
           key: drnas-yaml-cpp-0.8.0-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-yaml-android.sh') }}
+      - name: Recover verified yaml SDK from this run if exact cache unavailable
+        if: steps.yaml.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-yaml-${{ github.run_id }}
+          path: sdk-transfer/yaml
+      - name: Verify and extract transferred yaml SDK
+        if: steps.yaml.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/yaml/yaml.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "$(git rev-parse HEAD)" && "${provenance[1]}" == "$GITHUB_RUN_ID" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "$GITHUB_RUN_ATTEMPT" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/yaml && sha256sum -c yaml.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/yaml/yaml.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/yaml
       - name: Restore Android ICU75
         id: icu
         uses: actions/cache/restore@v4
         with:
           path: out/full-deps/icu
           key: drnas-icu75-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-icu-android.sh') }}
+      - name: Recover verified icu SDK from this run if exact cache unavailable
+        if: steps.icu.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-icu-${{ github.run_id }}
+          path: sdk-transfer/icu
+      - name: Verify and extract transferred icu SDK
+        if: steps.icu.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/icu/icu.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "$(git rev-parse HEAD)" && "${provenance[1]}" == "$GITHUB_RUN_ID" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "$GITHUB_RUN_ATTEMPT" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/icu && sha256sum -c icu.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/icu/icu.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/icu
       - name: Restore official CPython3.14 Android SDK
         id: python
         uses: actions/cache/restore@v4
         with:
           path: out/full-deps/python
           key: drnas-python-3.14.8-official-android-arm64-v1-${{ hashFiles('full-port/bootstrap-python-android.sh') }}
+      - name: Recover verified python SDK from this run if exact cache unavailable
+        if: steps.python.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-python-${{ github.run_id }}
+          path: sdk-transfer/python
+      - name: Verify and extract transferred python SDK
+        if: steps.python.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/python/python.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "$(git rev-parse HEAD)" && "${provenance[1]}" == "$GITHUB_RUN_ID" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "$GITHUB_RUN_ATTEMPT" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/python && sha256sum -c python.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/python/python.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/python
       - name: Restore native Xerces-C
         id: xerces
         uses: actions/cache/restore@v4
         with:
           path: out/full-deps/xerces-c
           key: drnas-xerces325-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-xerces-android.sh') }}
+      - name: Recover verified xerces SDK from this run if exact cache unavailable
+        if: steps.xerces.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-xerces-${{ github.run_id }}
+          path: sdk-transfer/xerces
+      - name: Verify and extract transferred xerces SDK
+        if: steps.xerces.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/xerces/xerces.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "$(git rev-parse HEAD)" && "${provenance[1]}" == "$GITHUB_RUN_ID" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "$GITHUB_RUN_ATTEMPT" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/xerces && sha256sum -c xerces.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/xerces/xerces.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/xerces
       - name: Restore Boost188 for Android ARM64
         id: boost
         uses: actions/cache/restore@v4
         with:
           path: out/full-deps/boost
           key: drnas-boost188-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-boost-android.sh') }}
+      - name: Recover verified boost SDK from this run if exact cache unavailable
+        if: steps.boost.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-boost-${{ github.run_id }}
+          path: sdk-transfer/boost
+      - name: Verify and extract transferred boost SDK
+        if: steps.boost.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/boost/boost.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "$(git rev-parse HEAD)" && "${provenance[1]}" == "$GITHUB_RUN_ID" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "$GITHUB_RUN_ATTEMPT" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/boost && sha256sum -c boost.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/boost/boost.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/boost
       - name: Restore authentic host ICU73 for Qt lrelease / moc
         id: host_icu
         uses: actions/cache/restore@v4
         with:
           path: out/full-gui/host-icu73
           key: drnas-qt-host-icu73-v1-${{ hashFiles('full-gui/bootstrap-icu73-host.sh') }}
-      - name: Verify complete Android-target dependency caches
+      - name: Recover verified host-icu SDK from this run if exact cache unavailable
+        if: steps.host_icu.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-host-icu-${{ github.run_id }}
+          path: sdk-transfer/host-icu
+      - name: Verify and extract transferred host-icu SDK
+        if: steps.host_icu.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          # Full OCCT (including STEP, IGES and OCAF) was verified above,
-          # regardless of whether it was restored or newly compiled.
-          # Identify missing *other* dependencies without falsely failing on
-          # the OCCT cache-miss that this run successfully rebuilt and saved.
-          for cache in \
-            "Qt6:${{ steps.qt.outputs.cache-hit }}" \
-            "yaml-cpp:${{ steps.yaml.outputs.cache-hit }}" \
-            "ICU75:${{ steps.icu.outputs.cache-hit }}" \
-            "CPython3.14:${{ steps.python.outputs.cache-hit }}" \
-            "Xerces-C:${{ steps.xerces.outputs.cache-hit }}" \
-            "Boost:${{ steps.boost.outputs.cache-hit }}" \
-            "Host-ICU73:${{ steps.host_icu.outputs.cache-hit }}"; do
-            name="${cache%%:*}"
-            hit="${cache#*:}"
-            [[ "$hit" == true ]] || { echo "::error::Missing verified Android dependency cache: $name"; exit 1; }
-          done
+          mapfile -t provenance < sdk-transfer/host-icu/host-icu.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "$(git rev-parse HEAD)" && "${provenance[1]}" == "$GITHUB_RUN_ID" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "$GITHUB_RUN_ATTEMPT" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/host-icu && sha256sum -c host-icu.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/host-icu/host-icu.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/host-icu
+      - name: Verify restored or recovered Android-target SDKs
+        run: |
+          set -euo pipefail
           echo "PASS: previously built or restored full OCCT STEP/IGES/OCAF SDK is preserved and verified."
           test -f out/full-deps/qt/$QT_VERSION/android_arm64_v8a/lib/cmake/Qt6OpenGLWidgets/Qt6OpenGLWidgetsConfig.cmake
           test -f out/full-deps/qt/$QT_VERSION/android_arm64_v8a/lib/cmake/Qt6SvgWidgets/Qt6SvgWidgetsConfig.cmake
           test -f out/full-deps/boost/include/boost/bimap.hpp
+          test -f out/full-deps/python/include/python3.14/Python.h
+          test -f out/full-deps/icu/lib/libicuuc.so
+          test -f out/full-deps/xerces-c/include/xercesc/util/XercesVersion.hpp
+          test -d out/full-deps/yaml-cpp/lib/cmake/yaml-cpp
+          test -f out/full-gui/host-icu73/lib/libicui18n.so.73
           bash scripts/verify-android-elf.sh "$GITHUB_WORKSPACE/out/occt-android"
           echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/out/full-gui/host-icu73/lib" >> "$GITHUB_ENV"
 
@@ -365,3 +1064,4 @@ jobs:
           set -euo pipefail
           gh workflow run freecadgui-qtactivity-native-apk.yml --ref "$GITHUB_REF_NAME" -f upstream_run_id="$GITHUB_RUN_ID"
           echo "Triggered DRNAS APK integration from $GITHUB_RUN_ID"
+

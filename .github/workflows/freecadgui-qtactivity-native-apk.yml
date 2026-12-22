@@ -295,42 +295,182 @@ jobs:
         with:
           path: out/full-deps/qt
           key: drnas-qt-gui-6.8.3-arm64-v1-${{ hashFiles('full-gui/bootstrap-qt-gui-android.sh', 'full-port/bootstrap-qt.sh', 'full-port/verify-qt-android.sh') }}
+      - name: Download verified qt SDK from pinned native run if cache was evicted
+        if: steps.qt.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.upstream.outputs.run_id }}
+          github-token: ${{ github.token }}
+          name: sdk-qt-${{ steps.upstream.outputs.run_id }}
+          path: sdk-transfer/qt
+      - name: Validate and unpack qt SDK
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/qt/qt.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "${{ steps.upstream.outputs.commit }}" && "${provenance[1]}" == "${{ steps.upstream.outputs.run_id }}" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "${{ steps.upstream.outputs.attempt }}" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/qt && sha256sum -c qt.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/qt/qt.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/qt
       - name: Restore host ICU73 for Qt Android tooling
         id: hosticu
         uses: actions/cache/restore@v4
         with:
           path: out/full-gui/host-icu73
           key: drnas-qt-host-icu73-v1-${{ hashFiles('full-gui/bootstrap-icu73-host.sh') }}
+      - name: Download verified host-icu SDK from pinned native run if cache was evicted
+        if: steps.hosticu.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.upstream.outputs.run_id }}
+          github-token: ${{ github.token }}
+          name: sdk-host-icu-${{ steps.upstream.outputs.run_id }}
+          path: sdk-transfer/host-icu
+      - name: Validate and unpack host-icu SDK
+        if: steps.hosticu.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/host-icu/host-icu.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "${{ steps.upstream.outputs.commit }}" && "${provenance[1]}" == "${{ steps.upstream.outputs.run_id }}" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "${{ steps.upstream.outputs.attempt }}" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/host-icu && sha256sum -c host-icu.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/host-icu/host-icu.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/host-icu
       - name: Restore verified OCCT Android native SDK
         id: occt
         uses: actions/cache/restore@v4
         with:
           path: out/occt-android
           key: occt-fullcad-android-arm64-V7_9_3-ndk27.2-api26-v1-${{ hashFiles('scripts/build-occt-android.sh', 'scripts/verify-android-elf.sh') }}
+      - name: Download verified occt SDK from pinned native run if cache was evicted
+        if: steps.occt.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.upstream.outputs.run_id }}
+          github-token: ${{ github.token }}
+          name: sdk-occt-${{ steps.upstream.outputs.run_id }}
+          path: sdk-transfer/occt
+      - name: Validate and unpack occt SDK
+        if: steps.occt.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/occt/occt.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "${{ steps.upstream.outputs.commit }}" && "${provenance[1]}" == "${{ steps.upstream.outputs.run_id }}" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "${{ steps.upstream.outputs.attempt }}" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/occt && sha256sum -c occt.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/occt/occt.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/occt
       - name: Restore native Boost
         id: boost
         uses: actions/cache/restore@v4
         with:
           path: out/full-deps/boost
           key: drnas-boost188-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-boost-android.sh') }}
+      - name: Download verified boost SDK from pinned native run if cache was evicted
+        if: steps.boost.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.upstream.outputs.run_id }}
+          github-token: ${{ github.token }}
+          name: sdk-boost-${{ steps.upstream.outputs.run_id }}
+          path: sdk-transfer/boost
+      - name: Validate and unpack boost SDK
+        if: steps.boost.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/boost/boost.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "${{ steps.upstream.outputs.commit }}" && "${provenance[1]}" == "${{ steps.upstream.outputs.run_id }}" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "${{ steps.upstream.outputs.attempt }}" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/boost && sha256sum -c boost.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/boost/boost.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/boost
       - name: Restore native ICU 75
         id: icu
         uses: actions/cache/restore@v4
         with:
           path: out/full-deps/icu
           key: drnas-icu75-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-icu-android.sh') }}
+      - name: Download verified icu SDK from pinned native run if cache was evicted
+        if: steps.icu.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.upstream.outputs.run_id }}
+          github-token: ${{ github.token }}
+          name: sdk-icu-${{ steps.upstream.outputs.run_id }}
+          path: sdk-transfer/icu
+      - name: Validate and unpack icu SDK
+        if: steps.icu.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/icu/icu.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "${{ steps.upstream.outputs.commit }}" && "${provenance[1]}" == "${{ steps.upstream.outputs.run_id }}" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "${{ steps.upstream.outputs.attempt }}" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/icu && sha256sum -c icu.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/icu/icu.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/icu
       - name: Restore native Python 3.14
         id: python
         uses: actions/cache/restore@v4
         with:
           path: out/full-deps/python
           key: drnas-python-3.14.8-official-android-arm64-v1-${{ hashFiles('full-port/bootstrap-python-android.sh') }}
+      - name: Download verified python SDK from pinned native run if cache was evicted
+        if: steps.python.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.upstream.outputs.run_id }}
+          github-token: ${{ github.token }}
+          name: sdk-python-${{ steps.upstream.outputs.run_id }}
+          path: sdk-transfer/python
+      - name: Validate and unpack python SDK
+        if: steps.python.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/python/python.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "${{ steps.upstream.outputs.commit }}" && "${provenance[1]}" == "${{ steps.upstream.outputs.run_id }}" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "${{ steps.upstream.outputs.attempt }}" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/python && sha256sum -c python.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/python/python.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/python
       - name: Restore native Xerces-C
         id: xerces
         uses: actions/cache/restore@v4
         with:
           path: out/full-deps/xerces-c
           key: drnas-xerces325-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-xerces-android.sh') }}
+      - name: Download verified xerces SDK from pinned native run if cache was evicted
+        if: steps.xerces.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.upstream.outputs.run_id }}
+          github-token: ${{ github.token }}
+          name: sdk-xerces-${{ steps.upstream.outputs.run_id }}
+          path: sdk-transfer/xerces
+      - name: Validate and unpack xerces SDK
+        if: steps.xerces.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t provenance < sdk-transfer/xerces/xerces.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "${{ steps.upstream.outputs.commit }}" && "${provenance[1]}" == "${{ steps.upstream.outputs.run_id }}" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "${{ steps.upstream.outputs.attempt }}" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/xerces && sha256sum -c xerces.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/xerces/xerces.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/xerces
       - name: Restore native yaml-cpp
         id: yaml
         uses: actions/cache/restore@v4
@@ -338,15 +478,36 @@ jobs:
           path: out/full-deps/yaml-cpp
           key: drnas-yaml-cpp-0.8.0-android-arm64-ndk27-v1-${{ hashFiles('full-port/bootstrap-yaml-android.sh') }}
 
-      - name: Validate ABI caches and native GUI artifact
+      - name: Download verified yaml SDK from pinned native run if cache was evicted
+        if: steps.yaml.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.upstream.outputs.run_id }}
+          github-token: ${{ github.token }}
+          name: sdk-yaml-${{ steps.upstream.outputs.run_id }}
+          path: sdk-transfer/yaml
+      - name: Validate and unpack yaml SDK
+        if: steps.yaml.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          for hit in "${{ steps.qt.outputs.cache-hit }}" "${{ steps.hosticu.outputs.cache-hit }}" \
-             "${{ steps.occt.outputs.cache-hit }}" "${{ steps.boost.outputs.cache-hit }}" \
-             "${{ steps.icu.outputs.cache-hit }}" "${{ steps.python.outputs.cache-hit }}" \
-             "${{ steps.xerces.outputs.cache-hit }}" "${{ steps.yaml.outputs.cache-hit }}"; do
-             test "$hit" = true || { echo "::error::Verified dependency cache missing"; exit 1; }
-          done
+          mapfile -t provenance < sdk-transfer/yaml/yaml.provenance
+          [[ "${#provenance[@]}" == 3 && "${provenance[0]}" == "${{ steps.upstream.outputs.commit }}" && "${provenance[1]}" == "${{ steps.upstream.outputs.run_id }}" ]]
+          [[ "${provenance[2]}" =~ ^[1-9][0-9]*$ && "${provenance[2]}" -le "${{ steps.upstream.outputs.attempt }}" ]]
+          # The same immutable source can reuse a successful prerequisite job
+          # from an earlier attempt of this run if only failed jobs are rerun.
+          (cd sdk-transfer/yaml && sha256sum -c yaml.sha256)
+          tar --zstd --no-same-owner -xf sdk-transfer/yaml/yaml.tar.zst -C "$GITHUB_WORKSPACE"
+          rm -rf sdk-transfer/yaml
+      - name: Validate restored or recovered ABI SDKs and native GUI artifact
+        run: |
+          set -euo pipefail
+          test -f out/full-deps/qt/$QT_VERSION/android_arm64_v8a/lib/cmake/Qt6OpenGLWidgets/Qt6OpenGLWidgetsConfig.cmake
+          test -f out/full-deps/qt/$QT_VERSION/android_arm64_v8a/lib/cmake/Qt6SvgWidgets/Qt6SvgWidgetsConfig.cmake
+          test -f out/full-deps/boost/include/boost/bimap.hpp
+          test -f out/full-deps/python/include/python3.14/Python.h
+          test -f out/full-deps/icu/lib/libicuuc.so
+          test -f out/full-deps/xerces-c/include/xercesc/util/XercesVersion.hpp
+          test -d out/full-deps/yaml-cpp/lib/cmake/yaml-cpp
           test -f out/full-gui/host-icu73/lib/libicui18n.so.73
           test -f out/upstream-freecad-gui/native/libFreeCADGui.so
           test -f out/upstream-freecad-gui/native/libCoin.so
@@ -578,3 +739,4 @@ jobs:
           path: out/integrated-freecad-qtapk/
           retention-days: 30
           if-no-files-found: warn
+
