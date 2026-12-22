@@ -67,7 +67,7 @@ jobs:
             .expired == false and .name == $name and .digest == $digest and
             .workflow_run.id == $run and .workflow_run.head_sha == $sha and
             .workflow_run.head_branch == "feature/full-freecad-android"' "$work/native-artifact.json" >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$PACKAGE_JOB/logs" > "$work/package-job.log"
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$PACKAGE_JOB/logs" > "$work/package-job.log"
           grep -Fq "Packaging commit: $GITHUB_REPOSITORY@$SOURCE_SHA; upstream binary source: $SOURCE_SHA; successful upstream workflow run: $NATIVE_RUN / attempt $NATIVE_ATTEMPT" "$work/package-job.log"
           echo "PASS: exact source, native run/attempt, package run/attempt and artifact metadata verified"
 
@@ -77,7 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/release-validation"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$work/package.zip"
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$work/package.zip"
           # The API metadata and downloaded bytes must both agree; never re-sign.
           test "$(stat -c %s "$work/package.zip")" = "$ARTIFACT_BYTES"
           printf '%s  %s\n' "$ARTIFACT_SHA" "$work/package.zip" | sha256sum --check --strict
