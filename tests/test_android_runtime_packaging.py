@@ -49,6 +49,7 @@ class AndroidPackagingTests(unittest.TestCase):
             self.assertNotEqual(before, after)
             self.assertIn('lib/drnas_android_runtime.py', after)
             self.assertIn('lib/drnas_android_save.py', after)
+            self.assertIn('lib/drnas_native_workflow.py', after)
             self.assertIn('Mod/Draft/InitGui.py', after)
             self.assertIn('[DRNAS_DRAFT_IMPORT_TRACEBACK]',
                           (bundle / 'freecad/Mod/Draft/InitGui.py').read_text())

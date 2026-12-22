@@ -355,9 +355,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Launch APK integration after successful native build
-        # Pull-request diagnostics must never dispatch or publish a production APK.
-        if: success() && github.event_name != 'pull_request'
+      - name: Launch diagnostic APK integration after successful native build
+        # The default-branch workflow_run controller handles the feature branch.
+        # Avoid duplicate packaging; diagnostic PRs still never dispatch.
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/diagnostics/partdesign-shiboken-20261026'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

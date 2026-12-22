@@ -135,6 +135,9 @@ def main():
     save_runtime = bundle / "freecad" / "lib" / "drnas_android_save.py"
     shutil.copyfile(Path(__file__).with_name("drnas_android_save.py"), save_runtime)
     names.append("lib/drnas_android_save.py")
+    workflow_runtime = bundle / "freecad" / "lib" / "drnas_native_workflow.py"
+    shutil.copyfile(Path(__file__).with_name("drnas_native_workflow.py"), workflow_runtime)
+    names.append("lib/drnas_native_workflow.py")
     # Include payload hashes in a bundled asset so a same-name binary/script
     # update changes the manifest identity and invalidates on-device extraction.
     hashes = "\n".join(

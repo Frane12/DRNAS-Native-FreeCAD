@@ -1534,6 +1534,31 @@ finally:
         typeProbe->setEnabled(true);
     });
 
+    // Opt-in native modeling and local FCStd round trip. This does not test SAF or touch.
+    auto* workflowProbe = toolbar->addAction(QStringLiteral("TEST MODEL"));
+    workflowProbe->setObjectName(QStringLiteral("drnasNativeWorkflowProbe"));
+    workflowProbe->setToolTip(QStringLiteral("Sketch, constraints, Pad, Pocket, FCStd reopen; see DBG"));
+    QObject::connect(workflowProbe, &QAction::triggered, shell, [workflowProbe, report] {
+        workflowProbe->setEnabled(false);
+        const QString key = QStringLiteral("nativeProbe/workflowPending");
+        QSettings state;
+        if (state.contains(key))
+            DrnasDiagnostics::note(QStringLiteral("NATIVE_WORKFLOW PREVIOUS_INTERRUPTED"));
+        state.setValue(key, true);
+        state.sync();
+        DrnasDiagnostics::note(QStringLiteral("NATIVE_WORKFLOW BEGIN opt-in hidden temporary models"));
+        QString error;
+        const bool ok = runOriginalFreeCADPython(QStringLiteral(
+            "from drnas_native_workflow import run as _drnas_workflow_run\n"
+            "_drnas_workflow_run(mark=_drnas_mark)\n"), error);
+        state.remove(key);
+        state.sync();
+        DrnasDiagnostics::note(QStringLiteral("NATIVE_WORKFLOW END ok=%1 error=%2").arg(ok).arg(error));
+        report(ok ? QStringLiteral("TEST MODEL PASS (native geometry; see DBG)")
+                  : QStringLiteral("TEST MODEL FAIL — DBG: ") + error);
+        workflowProbe->setEnabled(true);
+    });
+
     // Opt-in test of the exact native Qt pointer -> PySide/Shiboken boundary.
     // A real QWidget is created and wrapped back to Python; the pointer is
     // never dereferenced manually or truncated to signed 64-bit.

@@ -246,25 +246,10 @@ echo 'PASS: real ARM64 Python bindings and legacy PySide facade staged as extrac
 
 # Support Android's newer 16 KB memory pages for uncompressed native ELF.
 "$SDK_BUILDTOOLS/zipalign" -P 16 -f 4 "$work/unsigned.apk" "$work/aligned.apk"
-# Official Qt CMake/androiddeployqt may sign using a temporary local
-# debug key without creating ~/.android/debug.keystore on GitHub runners.
-# Generate an ephemeral, clearly-debug key if none exists. It is NEVER
-# committed, uploaded or reused as a release signing identity.
-if [[ ! -f "$HOME/.android/debug.keystore" ]]; then
-    mkdir -p "$HOME/.android"
-    keytool -genkeypair -noprompt \
-        -keystore "$HOME/.android/debug.keystore" \
-        -alias androiddebugkey -storepass android -keypass android \
-        -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=DRNAS Android Debug,O=DRNAS,C=HR" >/dev/null
-    echo "Generated temporary Android DEBUG signing key for this CI build."
-fi
+# Use only the original certificate for upgrade-ready builds, otherwise label
+# diagnostic explicitly. The helper keeps private keys outside artifact paths.
 apk="$OUT/DRNAS-FreeCAD-GuiNative-QtActivity-ARM64-SafeMode-debug.apk"
-"$SDK_BUILDTOOLS/apksigner" sign \
-    --ks "$HOME/.android/debug.keystore" \
-    --ks-key-alias androiddebugkey \
-    --ks-pass pass:android --key-pass pass:android \
-    --out "$apk" "$work/aligned.apk"
+bash "$ROOT/full-gui/integrated-apk/sign-compatible-apk.sh" "$work/aligned.apk" "$apk" "$OUT/upgrade-signing-status.txt"
 "$SDK_BUILDTOOLS/apksigner" verify --verbose "$apk"
 "$SDK_BUILDTOOLS/zipalign" -c -P 16 4 "$apk"
 unzip -Z1 "$apk" > "$OUT/apk-files.txt"

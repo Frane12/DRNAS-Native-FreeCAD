@@ -204,7 +204,7 @@ PY_STYLE_FORMAT
 # OpenGL ES has multisampling defined by framebuffer/sample count, not a
 # desktop GL_MULTISAMPLE enable/disable capability. Preserve desktop code,
 # but omit unsupported GL_MULTISAMPLE state toggles in Android Quarter UI.
-quarter_android_patch = r"""python3 - "$SOURCE/src/Gui/Quarter/QuarterWidget.cpp" <<'PY_QUARTER_ANDROID'
+quarter_android_patch = r"""python3 - "$SOURCE/src/Gui/Quarter/QuarterWidget.cpp" "$ROOT/full-gui/upstream/patch-native-gles-multisample.py" <<'PY_QUARTER_ANDROID'
 from pathlib import Path
 import sys
 path = Path(sys.argv[1])
@@ -220,8 +220,10 @@ restore = '''    if (functions) {
     }'''
 assert source.count(state) == 1, 'Upstream Quarter multisample state changed'
 assert source.count(restore) == 1, 'Upstream Quarter multisample restore changed'
-source = source.replace(state, '#ifndef ANDROID\n' + state + '\n#endif')
-source = source.replace(restore, '#ifndef ANDROID\n' + restore + '\n#endif')
+# Native Qt owns this context; OpenGL ES has no GL_MULTISAMPLE enable bit.
+import runpy
+patch = runpy.run_path(sys.argv[2])
+source = patch["patch_native_multisample"](source)
 
 # Instrument the real Quarter paint path, not the separate DRNAS Qt test widget.
 # The same context is sampled before and after the original paint operations.
@@ -244,12 +246,12 @@ probe = r'''
 #endif
 '''
 # Insert before the existing multisample guard, which is inside Quarter's paint.
-guard = '#ifndef ANDROID\n' + state + '\n#endif'
+guard = patch["NEW"]
 assert source.count(guard) == 1, 'Quarter paint diagnostic anchor missing'
 source = '#include <cstdio>\n' + source.replace(guard, probe + guard)
 
 path.write_text(source)
-print('Quarter Android GLES2 omits unsupported GL_MULTISAMPLE toggling')
+print('Quarter native GLES contexts omit unsupported GL_MULTISAMPLE toggling')
 PY_QUARTER_ANDROID
 """
 # The genuine FreeCADInit.py pipeline catches its own module-scan exceptions,

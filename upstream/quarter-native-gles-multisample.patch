@@ -1,0 +1,13 @@
+--- a/src/Gui/Quarter/QuarterWidget.cpp
++++ b/src/Gui/Quarter/QuarterWidget.cpp
+@@ -891,7 +891,9 @@
+     PRIVATE(this)->timesincelastframe.restart();
+     this->actualRedraw();
+ 
+-    QOpenGLFunctions* functions = w->context() ? w->context()->functions() : nullptr;
++    QOpenGLContext* multisampleContext = w->context();
++    QOpenGLFunctions* functions = multisampleContext && !multisampleContext->isOpenGLES()
++        ? multisampleContext->functions() : nullptr;
+     const bool multisampleEnabled = functions && functions->glIsEnabled(GL_MULTISAMPLE) == GL_TRUE;
+ 
+     //start the standard graphics view processing for all widgets and graphic items. As 

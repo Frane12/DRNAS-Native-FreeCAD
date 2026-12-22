@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'android-smoke/**'
+      - 'core-probe/**'
       - '.github/workflows/cad-smoke-apk.yml'
       - 'native-tests/drnas_occt_geometry.cpp'
       - 'native-tests/drnas_occt_geometry.h'
@@ -43,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ccache binutils file
+          sudo apt-get install -y --no-install-recommends ccache binutils file libboost-dev
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             'platforms;android-35' 'build-tools;35.0.0' "ndk;$NDK_VERSION"
@@ -65,6 +66,8 @@ jobs:
           key: freecad-apk-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             freecad-apk-ccache-
+      - name: Build and verify pinned upstream FreeCADBase probe
+        run: bash core-probe/build.sh
       - name: Build JNI bridge and stage OCCT Android dependencies
         id: native
         run: bash android-smoke/stage-native.sh
