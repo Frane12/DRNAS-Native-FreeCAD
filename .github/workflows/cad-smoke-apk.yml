@@ -4,6 +4,15 @@ on:
     branches: [main]
     paths:
       - 'android-smoke/**'
+      - 'core-probe/**'
+      - '.github/workflows/cad-smoke-apk.yml'
+      - 'native-tests/drnas_occt_geometry.cpp'
+      - 'native-tests/drnas_occt_geometry.h'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'android-smoke/**'
+      - 'core-probe/**'
       - '.github/workflows/cad-smoke-apk.yml'
       - 'native-tests/drnas_occt_geometry.cpp'
       - 'native-tests/drnas_occt_geometry.h'
@@ -43,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ccache binutils file
+          sudo apt-get install -y --no-install-recommends ccache binutils file libboost-dev g++ curl python3
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             'platforms;android-35' 'build-tools;35.0.0' "ndk;$NDK_VERSION"
@@ -65,6 +74,16 @@ jobs:
           key: freecad-apk-ccache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             freecad-apk-ccache-
+      - name: Build and verify pinned upstream FreeCADBase probe
+        id: probe
+        run: |
+          set -euo pipefail
+          bash core-probe/build.sh
+          probe=out/freecad-base-probe/android/lib/libdrnas_freecadbase_probe.so
+          test -s "$probe"
+          readelf -h "$probe" | grep -q 'Machine:.*AArch64'
+          readelf -h "$probe" | grep -q 'Type:.*DYN'
+          ! readelf -d "$probe" | grep -Eq 'libc\\.so\\.6|ld-linux|libstdc\\+\\+\\.so\\.6'
       - name: Build JNI bridge and stage OCCT Android dependencies
         id: native
         run: bash android-smoke/stage-native.sh
@@ -80,13 +99,14 @@ jobs:
           cp android-smoke/app/build/outputs/apk/debug/app-debug.apk out/apk-smoke/DRNAS-FreeCAD-CAD-Smoke-arm64-debug.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose out/apk-smoke/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging out/apk-smoke/*.apk | grep -E 'package:|native-code:'
-          unzip -l out/apk-smoke/*.apk | grep 'lib/arm64-v8a/libdrnas_freecad_smoke.so'
+          unzip -Z1 out/apk-smoke/*.apk | grep -Fx 'lib/arm64-v8a/libdrnas_freecad_smoke.so'
+          unzip -Z1 out/apk-smoke/*.apk | grep -Fx 'lib/arm64-v8a/libdrnas_freecadbase_probe.so'
           sha256sum out/apk-smoke/*.apk > out/apk-smoke/SHA256SUMS.txt
       - name: Compiler cache report
         if: always()
         run: ccache --show-stats || true
       - name: Save native cache, including partial builds
-        if: always() && steps.native.outcome != 'skipped'
+        if: always() && (steps.probe.outcome != 'skipped' || steps.native.outcome != 'skipped')
         uses: actions/cache/save@v4
         with:
           path: .cache/apk-smoke
@@ -99,3 +119,4 @@ jobs:
           path: out/apk-smoke/
           if-no-files-found: warn
           retention-days: 30
+
