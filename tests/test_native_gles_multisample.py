@@ -11,8 +11,12 @@ ORIGINAL = '''    QOpenGLFunctions* functions = w->context() ? w->context()->fun
     const bool multisampleEnabled = functions && functions->glIsEnabled(GL_MULTISAMPLE) == GL_TRUE;
     paint();
     if (functions) {
-        if (multisampleEnabled) functions->glEnable(GL_MULTISAMPLE);
-        else functions->glDisable(GL_MULTISAMPLE);
+        if (multisampleEnabled) {
+            functions->glEnable(GL_MULTISAMPLE);
+        }
+        else {
+            functions->glDisable(GL_MULTISAMPLE);
+        }
     }
 '''
 
@@ -22,7 +26,7 @@ class NativeGlesMultisampleTest(unittest.TestCase):
         patched = PATCH['patch_native_multisample'](ORIGINAL)
         source = r'''
 #include <cassert>
-constexpr int GL_MULTISAMPLE=0x809d, GL_TRUE=1;
+constexpr int GL_TRUE=1;
 struct QOpenGLFunctions {
     bool state=false;
     int queries=0, enables=0, disables=0;
@@ -42,7 +46,7 @@ struct Widget {
 };
 int paints=0;
 void paint() { ++paints; }
-void exercise(Widget* w) {
+void exercise([[maybe_unused]] Widget* w) {
 ''' + patched + r'''
 }
 int main() {
@@ -53,9 +57,14 @@ int main() {
         assert(es.gl.state==initial);
         QOpenGLContext desktop{false, {initial}};
         w.ctx=&desktop; exercise(&w);
+#if defined(GL_MULTISAMPLE)
         assert(desktop.gl.queries==1 && desktop.gl.state==initial);
         assert(desktop.gl.enables==int(initial));
         assert(desktop.gl.disables==int(!initial));
+#else
+        assert(desktop.gl.queries==0 && desktop.gl.enables==0 && desktop.gl.disables==0);
+        assert(desktop.gl.state==initial);
+#endif
     }
     Widget absent{nullptr}; exercise(&absent);
     assert(paints==5);
@@ -66,14 +75,19 @@ int main() {
             path = Path(temp) / 'test.cpp'
             path.write_text(source)
             binary = Path(temp) / 'test'
-            subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                            str(path), '-o', str(binary)], check=True)
-            subprocess.run([str(binary)], check=True)
+            for defines in ([], ['-DGL_MULTISAMPLE=0x809d']):
+                with self.subTest(desktop_token=bool(defines)):
+                    subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                                    *defines, str(path), '-o', str(binary)], check=True)
+                    subprocess.run([str(binary)], check=True)
 
     def test_source_drift_fails(self):
         with self.assertRaises(RuntimeError):
             PATCH['patch_native_multisample']('changed source')
+        with self.assertRaises(RuntimeError):
+            PATCH['patch_native_multisample'](ORIGINAL.replace('functions->glDisable(GL_MULTISAMPLE);','changed();'))
 
 
 if __name__ == '__main__':
     unittest.main()
+
