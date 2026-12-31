@@ -636,10 +636,13 @@ jobs:
 
       - name: Stage and read back pinned FreeCAD workbench modules and Qt resources
         run: |
-          python3 full-gui/integrated-apk/stage-bim-resources.py \
+          python3 -m venv "$RUNNER_TEMP/workbench-qt"
+          "$RUNNER_TEMP/workbench-qt/bin/python" -m pip install --only-binary=:all: --require-hashes -r /dev/stdin <<'EOF'
+          lark==1.2.2 --hash=sha256:c2276486b02f0f1b90be155f2c8ba4a8e194d42775786db622faccd652d8e80c
+          EOF
+          "$RUNNER_TEMP/workbench-qt/bin/python" full-gui/integrated-apk/stage-bim-resources.py \
             .deps/freecad-runtime-resources out/upstream-freecad-gui/resources \
             "$GITHUB_WORKSPACE/out/full-deps/qt/$QT_VERSION/gcc_64/libexec/rcc"
-          python3 -m venv "$RUNNER_TEMP/workbench-qt"
           "$RUNNER_TEMP/workbench-qt/bin/python" -m pip install --only-binary=:all: "PySide6-Essentials==$QT_VERSION"
           "$RUNNER_TEMP/workbench-qt/bin/python" full-gui/integrated-apk/verify-workbench-resources.py out/upstream-freecad-gui/resources
           python3 -m unittest discover -s tests -p 'test_android_*.py' -v
@@ -719,6 +722,7 @@ jobs:
           done
           grep -Fx 'assets/drnas/freecad/Mod/Measure/InitGui.py' out/integrated-freecad-qtapk/apk-files.txt
           grep -Fx 'assets/drnas/freecad/lib/typing_extensions.py' out/integrated-freecad-qtapk/apk-files.txt
+          grep -Fx 'assets/drnas/freecad/Mod/BIM/generated_sql_parser.py' out/integrated-freecad-qtapk/apk-files.txt
           for required in FreeCADBase FreeCADApp Coin GL GLU TKBO TKBRep; do
             grep -Fx "lib/arm64-v8a/lib${required}.so" out/integrated-freecad-qtapk/apk-files.txt
           done

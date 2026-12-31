@@ -46,6 +46,12 @@ class AndroidPackagingTests(unittest.TestCase):
                 (source / 'Mod/Part/InitGui.py').write_text('# changed\n')
                 stage.main()
                 after = (bundle / 'freecad-manifest.txt').read_text()
+                parser = 'Mod/BIM/generated_sql_parser.py'
+                self.assertIn(parser, after.splitlines())
+                # A stale parser in the previous bundle must not mask a missing source.
+                (source / parser).unlink()
+                with self.assertRaisesRegex(SystemExit, 'generated_sql_parser'):
+                    stage.main()
             self.assertNotEqual(before, after)
             self.assertIn('lib/drnas_android_runtime.py', after)
             self.assertIn('lib/drnas_android_save.py', after)

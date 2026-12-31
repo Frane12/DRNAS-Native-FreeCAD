@@ -10,7 +10,8 @@ SUFFIXES = {'.py', '.ui', '.svg', '.png', '.jpg', '.jpeg', '.gif', '.xpm',
             '.ico', '.qss', '.yaml', '.yml', '.json', '.qm', '.xml', '.csv',
             '.ttf', '.otf', '.txt', '.qrc', '.dat', '.FCMat', '.html', '.css'}
 SKIP = {'__pycache__', 'tests', 'test', 'Tests', 'Test'}
-REQUIRED = {'Mod/BIM/ArchMaterial.py', 'Mod/BIM/ArchWall.py',
+REQUIRED = {'Mod/BIM/InitGui.py', 'Mod/BIM/ArchSql.py', 'Mod/BIM/generated_sql_parser.py',
+            'Mod/BIM/ArchMaterial.py', 'Mod/BIM/ArchWall.py',
             'Mod/BIM/ArchWindow.py', 'Mod/BIM/ArchComponent.py',
             'Mod/BIM/Arch_rc.py', 'Mod/Draft/Draft.py',
             'Mod/Draft/Draft_rc.py', 'Mod/Draft/WorkingPlane.py',
@@ -180,6 +181,22 @@ def adapt_android_bim_draft(destination):
     print('PASS: Android BIM/Draft optional dependency and late GUI observer paths adapted')
 
 
+def generate_arch_sql(source, target):
+    """Mirror the upstream CMake ArchSqlParser target without shipping Lark."""
+    resources = source / 'src/Mod/BIM/Resources'
+    output = target / 'generated_sql_parser.py'
+    subprocess.run([sys.executable, str(resources / 'ArchSqlParserGenerator.py'),
+                    str(resources / 'ArchSql.lark'), str(output)], check=True)
+    # Simulate the APK's lack of host site-packages and check the API ArchSql imports.
+    subprocess.run([sys.executable, '-I', '-S', '-B', '-c', """
+import sys
+sys.path.insert(0, sys.argv[1])
+from generated_sql_parser import (Lark_StandAlone, UnexpectedCharacters,
+                                  UnexpectedEOF, UnexpectedToken, VisitError)
+Lark_StandAlone().parse("SELECT Name FROM document")
+""", str(target)], check=True)
+
+
 def stage(source, destination, rcc):
     count = 0
     for module, resource in (('BIM', 'Arch'), ('Draft', 'Draft'), ('Help', 'Help'), ('Tux', 'Tux')):
@@ -190,6 +207,7 @@ def stage(source, destination, rcc):
             count += copy_scripts(original / 'Resources',
                                   destination / 'share/Mod' / module / 'Resources')
         compile_resources(rcc, target, resource)
+    generate_arch_sql(source, destination / "Mod/BIM")
     adapt_android_bim_draft(destination)
     count += copy_scripts(source / 'src/Mod/Show', destination / 'Mod/Show')
     count += copy_scripts(source / 'src/3rdParty/lazy_loader',

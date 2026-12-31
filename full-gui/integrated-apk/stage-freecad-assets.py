@@ -7,6 +7,7 @@ import os
 import hashlib
 
 REQUIRED = {
+    "Mod/BIM/InitGui.py", "Mod/BIM/ArchSql.py", "Mod/BIM/generated_sql_parser.py",
     "Mod/Part/InitGui.py", "Mod/Sketcher/InitGui.py",
     "Mod/PartDesign/InitGui.py", "Mod/Measure/InitGui.py",
     "data/Gui/Stylesheets/overlay/icons/taskshow.svg",
