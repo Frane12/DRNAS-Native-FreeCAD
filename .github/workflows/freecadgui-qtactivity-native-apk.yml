@@ -697,7 +697,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" \
             | tee out/integrated-freecad-qtapk/badging.txt
           grep -F "package: name='org.drnas.freecad.integrated'" out/integrated-freecad-qtapk/badging.txt
-          grep -F "versionCode='9'" out/integrated-freecad-qtapk/badging.txt
+          grep -F "versionCode='10' versionName='0.3.7-alpha'" out/integrated-freecad-qtapk/badging.txt
           test -s out/integrated-freecad-qtapk/upgrade-signing-status.txt
           unzip -Z1 "$apk" > out/integrated-freecad-qtapk/apk-files.txt
           # The C++ JNI bridge must resolve its Java peer at runtime.
