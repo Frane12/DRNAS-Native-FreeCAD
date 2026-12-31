@@ -99,8 +99,8 @@ public:
             QPointer<QPushButton>* slot;
         };
         const ButtonSpec buttons[] = {
-            {"↶", "drnasRotateLeft", "drnasOverlay/rotateLeft", "Zakreni pogled ulijevo", 0, -1, 0.38, 0.78, &left_},
-            {"↷", "drnasRotateRight", "drnasOverlay/rotateRight", "Zakreni pogled udesno", 0, 1, 0.47, 0.78, &right_},
+            {"←", "drnasRotateLeft", "drnasOverlay/rotateLeft", "Zakreni pogled ulijevo", 0, -1, 0.38, 0.78, &left_},
+            {"→", "drnasRotateRight", "drnasOverlay/rotateRight", "Zakreni pogled udesno", 0, 1, 0.47, 0.78, &right_},
             {"↑", "drnasRotateUp", "drnasOverlay/rotateUp", "Nagni pogled gore", 1, -1, 0.425, 0.64, &up_},
             {"↓", "drnasRotateDown", "drnasOverlay/rotateDown", "Nagni pogled dolje", 1, 1, 0.425, 0.90, &down_},
         };

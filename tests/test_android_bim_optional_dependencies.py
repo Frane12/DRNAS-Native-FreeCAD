@@ -23,6 +23,33 @@ class AndroidBimDependencyTests(unittest.TestCase):
             PATCHES[fn](p, **kw)
             return p.read_text()
 
+    def test_bim_trace_preserves_failure_even_if_logging_fails(self):
+        source = """class BIMWorkbench(Workbench):
+    def Initialize(self):
+        raise failure
+    def Activated(self):
+        return 42
+    def Deactivated(self):
+        raise failure
+"""
+        namespace = dict(Workbench=object, failure=ImportError('missing BIM module'))
+        exec(self.patch_text(source, 'instrument_bim_initgui'), namespace)
+        wb = namespace['BIMWorkbench']()
+        log = []
+        runtime = types.SimpleNamespace(_drnas_mark=log.append)
+        with patch.dict('sys.modules', drnas_android_runtime=runtime):
+            self.assertEqual(wb.Activated(), 42)
+            self.assertEqual(log, [])
+            with self.assertRaises(ImportError) as err:
+                wb.Initialize()
+            self.assertIs(err.exception, namespace['failure'])
+            self.assertIn('BIM Initialize failed\nTraceback', log[0])
+            self.assertIn('ImportError: missing BIM module', log[0])
+            with patch.object(runtime, '_drnas_mark', side_effect=OSError):
+                with self.assertRaises(ImportError) as err:
+                    wb.Deactivated()
+                self.assertIs(err.exception, namespace['failure'])
+
     def test_icon_provider_optional_but_transitive_import_error_not_hidden(self):
         original = ('import TechDrawGui  # For TechDraw_TreePageUnsync.svg\n'
                     'metadata = {"Pixmap": "TechDraw_TreePageUnsync",}\n')

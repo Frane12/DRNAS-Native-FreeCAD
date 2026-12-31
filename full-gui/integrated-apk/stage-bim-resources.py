@@ -170,8 +170,43 @@ def ensure_view_observers_on_activation(path):
     _write_checked(path, text)
 
 
+def instrument_bim_initgui(path):
+    """Keep the original Python exception before Qt displays a generic error."""
+    text = path.read_text(encoding='utf-8')
+    helper = '''
+def _drnas_trace_bim(method):
+    from functools import wraps
+
+    @wraps(method)
+    def traced(self):
+        try:
+            return method(self)
+        except Exception:
+            try:
+                import traceback
+                from drnas_android_runtime import _drnas_mark
+                _drnas_mark("BIM " + method.__name__ + " failed\\n" + traceback.format_exc())
+            except Exception:
+                # A logging failure must never replace the workbench error.
+                pass
+            raise
+
+    return traced
+
+
+'''
+    marker = 'class BIMWorkbench(Workbench):'
+    text = _replace_once(text, marker, helper + marker, 'BIM workbench class')
+    for method in ('Initialize', 'Activated', 'Deactivated'):
+        signature = f'    def {method}(self):'
+        text = _replace_once(text, signature, '    @_drnas_trace_bim\n' + signature,
+                             'BIM ' + method)
+    _write_checked(path, text)
+
+
 def adapt_android_bim_draft(destination):
     root = destination / 'Mod'
+    instrument_bim_initgui(root / 'BIM/InitGui.py')
     adapt_optional_draft_techdraw(root / 'Draft/draftguitools/gui_shape2dview.py')
     defer_optional_ifc_updater_dependencies(root / 'BIM/nativeifc/ifc_openshell.py')
     make_view_observer_gui_ready(root / 'Draft/WorkingPlane.py', working_plane=True)
