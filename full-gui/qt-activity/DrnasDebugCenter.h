@@ -348,7 +348,13 @@ public:
     explicit DrnasDebugCenter(QMainWindow* host) : QObject(host), host_(host),
                                                      baseFont_(qApp->font()) {
         active_ = this;
+#ifdef DRNAS_FREECAD_FULL_INTEGRATION
+        launcher_ = new QPushButton(QStringLiteral("Log"), host);
+        launcher_->setFocusPolicy(Qt::NoFocus);
+        launcher_->setToolTip(QStringLiteral("Kopiraj zapisnik"));
+#else
         launcher_ = new QPushButton(QStringLiteral("DBG"), host);
+#endif
         launcher_->setObjectName(QStringLiteral("drnasDebugLauncher"));
         launcher_->setFixedSize(67,42);
         launcherDrag_ = new DrnasDraggableLauncher(host, launcher_,
@@ -450,11 +456,22 @@ public:
         panel_->setWidget(body);
         panel_->hide();
 
+#ifdef DRNAS_FREECAD_FULL_INTEGRATION
+        connect(launcher_, &QPushButton::clicked, this, [this] {
+            DrnasDiagnostics::note(QStringLiteral("TOUCH Copy Log"));
+            QApplication::clipboard()->setText(DrnasDiagnostics::report());
+            launcher_->setText(QStringLiteral("OK"));
+            QTimer::singleShot(1200, launcher_, [button = launcher_] {
+                button->setText(QStringLiteral("Log"));
+            });
+        });
+#else
         connect(launcher_, &QPushButton::clicked, this, [this] {
             panel_->setVisible(!panel_->isVisible());
             if (panel_->isVisible()) { refresh(); arrange(); }
             else launcher_->raise();
         });
+#endif
         connect(closeButton, &QPushButton::clicked, panel_, &QWidget::hide);
         connect(fullscreen_, &QCheckBox::toggled, this,
                 [this](bool checked) { if (!syncing_) setFullScreen(checked); });
@@ -536,7 +553,7 @@ public:
             s.setValue(QStringLiteral("drnasDebug/immersive"), true);
             s.sync();
             DrnasDiagnostics::note(QStringLiteral(
-                "ANDROID_LAYOUT default immersive=1 (user can disable in DBG)"));
+                "ANDROID_LAYOUT default immersive=1"));
         }
         if (s.value(QStringLiteral("drnasDebug/fullscreen"), false).toBool()) {
             QTimer::singleShot(0, this, [this] {
@@ -547,7 +564,7 @@ public:
         if (s.value(QStringLiteral("drnasDebug/immersive"), true).toBool()) {
             QTimer::singleShot(100, this, [this] { immersive_->setChecked(true); });
         }
-        DrnasDiagnostics::note(QStringLiteral("DBG panel available at bottom-left"));
+        DrnasDiagnostics::note(QStringLiteral("Diagnostic launcher ready"));
     }
 
     ~DrnasDebugCenter() override {

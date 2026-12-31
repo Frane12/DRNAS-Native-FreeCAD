@@ -4,7 +4,6 @@
 #include <QSettings>
 #include "StartupDiagnostics.h"
 #include "DrnasDebugCenter.h"
-#include "LiveGuiLab.h"
 #include "DrnasRenderSurfaceGuard.h"
 
 // Safe Android native bootstrap. Do NOT dlopen FreeCADGui/Coin3D here.
@@ -33,9 +32,6 @@ int main(int argc, char** argv)
     // Always available in Safe Mode, before any risky native FreeCAD dlopen.
     // A child widget overlay only: never creates another Android surface.
     new DrnasDebugCenter(window);
-#ifdef DRNAS_FREECAD_FULL_INTEGRATION
-    new DrnasLiveGuiLab(window);
-#endif
     DrnasDiagnostics::note(QStringLiteral("Qt GUI visible; entering event loop"));
     return app.exec();
 }

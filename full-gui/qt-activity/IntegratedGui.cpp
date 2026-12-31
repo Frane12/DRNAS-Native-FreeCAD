@@ -526,16 +526,14 @@ void pinAndroidPartDesignTasks(QMainWindow* freecad, QMainWindow* shell)
         .arg(tasks->isVisible()).arg(tasks->width()));
 }
 
-// An embedded FreeCAD menu bar uses a second row on small Android screens.
-// Keep the original menus and real workbench toolbars alive, but expose menus
-// through the touch-friendly DRNAS dropdown instead of duplicating the row.
+// The native FreeCAD menu replaces the Android shortcut row and Tools menu.
 // Never forcibly show workbench toolbars: NoneWorkbench legitimately has none.
 void compactOriginalAndroidFreeCADChrome(QMainWindow* window)
 {
     if (!window) return;
     if (QMenuBar* menu = window->menuBar()) {
         menu->setNativeMenuBar(false);
-        menu->hide();
+        menu->show();
     }
     for (QToolBar* bar : window->findChildren<QToolBar*>()) {
         if (bar->iconSize()!=QSize(27, 27)) bar->setIconSize(QSize(27, 27));
@@ -1985,14 +1983,7 @@ finally:
     }
     toolbar->addSeparator();
     toolbar->addSeparator();
-    auto* quick = new QToolBar(QStringLiteral("FreeCAD"), shell);
-    quick->setObjectName(QStringLiteral("drnasQuickToolbar"));
-    quick->setMovable(false);
-    quick->setFloatable(false);
-    quick->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    shell->addToolBar(Qt::TopToolBarArea, quick);
-    auto* toolsAction = quick->addAction(QStringLiteral("Alati"));
-    quick->addAction(newDoc);
+    // The automatic Part Design startup still invokes these actions.
     for (const auto& workbench : {
              std::pair<const char*, const char*>{"Part", "PartWorkbench"},
              {"Sketcher", "SketcherWorkbench"},
@@ -2000,7 +1991,6 @@ finally:
         const QString label = QString::fromLatin1(workbench.first);
         const QString name = QString::fromLatin1(workbench.second);
         QAction* action = toolbar->addAction(label);
-        quick->addAction(action);
         QObject::connect(action, &QAction::triggered, shell,
                          [invoke, label, name] {
             DrnasDiagnostics::note(QStringLiteral("TOUCH workbench ") + label);
@@ -2085,58 +2075,11 @@ finally:
     }
     toolbar->addSeparator();
 
-    // One compact menu button replaces six oversized desktop menu buttons.
-    // Reuse the *live upstream QMenus* (including translated titles and all
-    // native FreeCAD actions), rebuilt every time the button opens because
-    // activating a workbench can replace MenuManager's menu objects.
-    auto* menuButton = new QToolButton(toolbar);
-    menuButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    menuButton->setText(QStringLiteral("Menu"));
-    menuButton->setToolTip(QStringLiteral("Original FreeCAD menus"));
-    menuButton->setPopupMode(QToolButton::InstantPopup);
-    auto* touchMenu = new QMenu(menuButton);
-    auto* smoothRotation = new QAction(QStringLiteral("Smooth rotation"), menuButton);
-    smoothRotation->setCheckable(true);
-    const QString smoothKey = QStringLiteral("drnasOverlay/smoothRotation");
-    smoothRotation->setChecked(QSettings().value(smoothKey, true).toBool());
-    QObject::connect(smoothRotation, &QAction::toggled, shell, [smoothKey](bool enabled) {
-        QSettings().setValue(smoothKey, enabled);
-    });
-    QObject::connect(touchMenu, &QMenu::aboutToShow, shell,
-                     [upstream, touchMenu, smoothRotation] {
-        DrnasDiagnostics::note(QStringLiteral("TOUCH original FreeCAD Menu"));
-        touchMenu->clear();
-        if (upstream && upstream->menuBar()) {
-            for (QAction* action : upstream->menuBar()->actions()) {
-                if (action && action->menu()) {
-                    touchMenu->addMenu(action->menu());
-                }
-            }
-        }
-        if (touchMenu->actions().isEmpty()) {
-            auto* unavailable = touchMenu->addAction(
-                QStringLiteral("FreeCAD menus not ready"));
-            unavailable->setEnabled(false);
-        }
-        touchMenu->addSeparator();
-        touchMenu->addAction(smoothRotation);
-    });
-    menuButton->setMenu(touchMenu);
-    toolbar->addWidget(menuButton);
-    auto* copyLog = toolbar->addAction(QStringLiteral("Log"));
-    copyLog->setToolTip(QStringLiteral("Copy current and previous FreeCAD startup logs"));
-    QObject::connect(copyLog, &QAction::triggered, shell, [report] {
-        DrnasDiagnostics::note(QStringLiteral("TOUCH Copy Log (toolbar)"));
-        QGuiApplication::clipboard()->setText(DrnasDiagnostics::report());
-        report(QStringLiteral("Log copied to clipboard"));
-    });
-    toolbar->addSeparator();
-    toolbar->addWidget(resultLabel);
-    toolbar->setVisible(true);
-    new DrnasFloatingCommands(shell, freecad, toolbar);
-    auto* launcher = shell->findChild<QPushButton*>(QStringLiteral("drnasFloatingCommandsLauncher"));
-    QObject::connect(toolsAction, &QAction::triggered, launcher, &QPushButton::click);
-    quick->addAction(smoothRotation);
+    // Retain action ownership and the delayed Measure timer without showing
+    // the diagnostic toolbar or creating any duplicate rotation buttons.
+    toolbar->hide();
+    const bool smoothRotation = QSettings().value(
+        QStringLiteral("drnasOverlay/smoothRotation"), true).toBool();
     new DrnasCameraControls(shell, freecad, [report, smoothRotation](int axis, int direction) {
         const QString code = QStringLiteral(
             "import FreeCAD as App, FreeCADGui as Gui\n"
@@ -2149,21 +2092,15 @@ finally:
             "    _drnas_cam_view.setCameraOrientation(%4)\n")
             .arg(axis == 0 ? QStringLiteral("0, 0, 1") : QStringLiteral("1, 0, 0"))
             .arg(direction * 15)
-            .arg(smoothRotation->isChecked() ? QStringLiteral("True") : QStringLiteral("False"))
+            .arg(smoothRotation ? QStringLiteral("True") : QStringLiteral("False"))
             .arg(axis == 0 ? QStringLiteral("_drnas_cam_delta.multiply(_drnas_cam_current)")
                            : QStringLiteral("_drnas_cam_current.multiply(_drnas_cam_delta)"));
         QString error;
         if (!runOriginalFreeCADPython(code, error)) report(QStringLiteral("Rotacija: ") + error);
     });
-    for (const char* id : {"drnasRotateLeft", "drnasRotateRight", "drnasRotateUp", "drnasRotateDown"}) {
-        auto* arrow = shell->findChild<QPushButton*>(QString::fromLatin1(id));
-        new DrnasRotationToolButton(quick, arrow);
-    }
-    quick->show();
     new DrnasTouchInput(shell, freecad, [invoke](const QString& script) {
         invoke(script, QStringLiteral("Mouse / keyboard controls"));
     });
-    new DrnasViewportSolo(shell, freecad);
 }
 
 // Android QtActivity has one usable content surface. A second desktop-style
@@ -2206,8 +2143,6 @@ bool embedOriginalFreeCADWindow(QMainWindow* shell, bool beforeFirstShow)
         for (QToolBar* toolbar : window->findChildren<QToolBar*>()) {
             if (toolbar->iconSize() != QSize(27, 27)) toolbar->setIconSize(QSize(27, 27));
         }
-        // Original menus remain alive for the Android Menu dropdown; don't
-        // spend a second full-width row on the embedded desktop menu bar.
         compactOriginalAndroidFreeCADChrome(window);
         // CRITICAL: run from the native "Showing original FreeCAD MainWindow"
         // stage callback BEFORE QMainWindow::show() allocates a separate
@@ -2237,18 +2172,6 @@ bool embedOriginalFreeCADWindow(QMainWindow* shell, bool beforeFirstShow)
         installOriginalFreeCADTouchControls(shell, window);
         if (!beforeFirstShow) {
             window->show();
-        }
-        // Show a recognizable version in the genuine FreeCAD status bar,
-        // which is visible even when Android incorrectly overlays the menus.
-        if (window->statusBar() && !window->statusBar()->findChild<QLabel*>(
-                QStringLiteral("drnasAndroidBridgeMarker"))) {
-            auto* marker = new QLabel(QStringLiteral("DRNAS UI 05.2"), window->statusBar());
-            marker->setObjectName(QStringLiteral("drnasAndroidBridgeMarker"));
-            marker->setStyleSheet(QStringLiteral(
-                "QLabel{color:#ffffff;background:#275d86;padding:3px 7px;"
-                "border-radius:3px;font-size:11px;}"));
-            window->statusBar()->addPermanentWidget(marker);
-            marker->show();
         }
         // QtActivity shell is already shown; don't showMaximized/raise it
         // during GL startup because that may recreate Android's EGLSurface.
